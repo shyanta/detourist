@@ -105,8 +105,11 @@ dialog a.go { display: block; padding: 13px 16px; margin: 8px 0; background: var
 dialog li { margin: 6px 0; }
 
 #expand { display: none; }
+#recenter { position: absolute; z-index: 1; bottom: 24px; left: calc(50% + 200px); transform: translateX(-50%); border: 2px solid var(--ink); border-radius: 22px; padding: 0 18px; font-weight: 600; box-shadow: 0 2px 10px #0004; }
+.navigating #recenter { left: 50%; bottom: 170px; background: var(--sign); }
 @media (max-width: 760px) {
   #panel { inset: auto 0 0; width: 100%; max-height: 58dvh; border-radius: 16px 16px 0 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+  #recenter { left: 50%; bottom: calc(58dvh + 12px); }
   #panel.full { height: 100dvh; max-height: none; border-radius: 0; }
   /* The bar stays in reach while the panel scrolls. The line on top is the handle: swipe it, or tap. */
   #expand { display: block; position: sticky; z-index: 1; top: 0; width: calc(100% + 32px); margin: 0 -16px; padding: 10px 0 0; border: 0; border-radius: 0; background: var(--sign); font-size: 14px; font-weight: 600; touch-action: none; }

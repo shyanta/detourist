@@ -18,6 +18,18 @@ export function startNavigation(route: Route, onStop: () => void) {
   let watch = 0;
   let timer = 0;
   let running = true;
+  /** Off while the user looks around on the map, so it does not jump back under their finger. */
+  let following = true;
+  const recenter = $('recenter');
+  const planning = recenter.onclick;
+  const lookAround = () => { if (me) { following = false; recenter.hidden = false; } };
+  map.on('dragstart', lookAround);
+  recenter.hidden = true;
+  recenter.onclick = () => {
+    following = true;
+    recenter.hidden = true;
+    map.easeTo({ center: me!.getLngLat(), zoom: Math.max(16, map.getZoom()), duration: 600 });
+  };
 
   document.body.classList.add('navigating');
   $('nav').hidden = false;
@@ -36,7 +48,11 @@ export function startNavigation(route: Route, onStop: () => void) {
   const update = (at: Pt, accuracy: number) => {
     const s = nav.update(at, accuracy, Date.now());
     // Jump in on the first fix, then follow at whatever zoom the user picks.
-    if (me) { me.setLngLat(at); map.easeTo({ center: at, duration: 400 }); }
+    if (me) {
+      me.setLngLat(at);
+      // Let a zoom or the way back finish first. The next position catches up.
+      if (following && !map.isMoving()) map.easeTo({ center: at, duration: 400 });
+    }
     else { me = pin(at, 'me', 'You are here'); map.jumpTo({ center: at, zoom: 16 }); }
     $('nav').classList.toggle('off', s.offRoute);
     void show('back', s.offRoute ? [[at, s.back]] : []);
@@ -76,6 +92,9 @@ export function startNavigation(route: Route, onStop: () => void) {
     document.removeEventListener('visibilitychange', keepAwake);
     void lock?.release();
     me?.remove();
+    map.off('dragstart', lookAround);
+    recenter.hidden = true;
+    recenter.onclick = planning;
     void show('back', []);
     document.body.classList.remove('navigating');
     $('nav').hidden = true;

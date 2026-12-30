@@ -134,11 +134,24 @@ function setFull(full: boolean) {
 }
 const isFull = () => $('panel').classList.contains('full');
 
+/** True once the user has moved or zoomed the map away from the route. */
+let offCentre = false;
+const renderRecenter = () => { $('recenter').hidden = !(offCentre && current); };
+$('recenter').onclick = () => reveal(current?.route.coords ?? []);
+map.on('movestart', (e) => {
+  // Only moves by hand have an original event. Navigation has its own way of following.
+  if (!e.originalEvent || document.body.classList.contains('navigating')) return;
+  offCentre = true;
+  renderRecenter();
+});
+
 /** Brings the map back and zooms to the route. */
 function reveal(coords: Pt[]) {
   const wasFull = isFull();
   setFull(false);
+  offCentre = false;
   fit(coords);
+  renderRecenter();
   if (wasFull) requestAnimationFrame(() => $('result').scrollIntoView({ block: 'start' }));
 }
 
@@ -231,6 +244,7 @@ const others = () => options.filter((o) => o.route !== current?.route);
 
 function renderResult() {
   $('result').hidden = !current;
+  renderRecenter();
   void show('route', current ? [current.route.coords] : []);
   void show('others', others().map((o) => o.route.coords));
   if (!current) return;
