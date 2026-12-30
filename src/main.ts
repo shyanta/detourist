@@ -630,6 +630,31 @@ document.querySelectorAll<HTMLElement>('[data-mode]').forEach((b) => (b.onclick 
   if (finding()) applyDefaultStart();
 }));
 
+/** Swiping sideways over the panel goes to the tab next to this one. */
+let touch: { x: number; y: number; at: number } | null = null;
+$('panel').addEventListener('touchstart', (e) => {
+  const { clientX: x, clientY: y } = e.touches[0];
+  const edge = x < 24 || x > innerWidth - 24; // There the phone itself listens, to go back.
+  const busy = (e.target as Element).closest('#expand, input, select, textarea');
+  touch = e.touches.length > 1 || edge || busy ? null : { x, y, at: e.timeStamp };
+}, { passive: true });
+$('panel').addEventListener('touchcancel', () => { touch = null; });
+$('panel').addEventListener('touchend', (e) => {
+  if (!touch) return;
+  const [dx, dy, ms] = [e.changedTouches[0].clientX - touch.x, e.changedTouches[0].clientY - touch.y, e.timeStamp - touch.at];
+  touch = null;
+  if (ms > 700 || Math.abs(dx) < 60 || Math.abs(dx) < 2 * Math.abs(dy)) return;
+  if (mode === 'saved' && current?.id && dx > 0) return backToList();
+  const tabs = [...document.querySelectorAll<HTMLElement>('[data-mode]')];
+  const next = tabs[tabs.findIndex((b) => b.dataset.mode === mode) + (dx < 0 ? 1 : -1)];
+  if (!next) return;
+  // Another tab forgets an unsaved route. That should not happen by accident.
+  if (mode !== 'draw' && searching) return;
+  if (mode !== 'draw' && current && !current.id) return say('Save this route first, or tap a tab to leave it.');
+  next.click();
+  $('panel').scrollTop = 0;
+});
+
 // ---------- My routes ----------
 
 /** Where the list was, to return to the same spot. */

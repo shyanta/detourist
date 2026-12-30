@@ -33,7 +33,7 @@ Before publishing, raise `version` in `package.json` ([semver](https://semver.or
 - **Shape:** a heart, star, cat, eggplant and more, or a short text, laid over real streets, within about 10% of the distance
 - **Other devices:** mail your saved routes as text, or send them as a file, and open or paste them on your phone or laptop
 - **Recenter:** after moving the map, one tap shows the whole route again, or your position while navigating
-- **On a phone:** the panel opens full screen, and the map comes back when a route is found
+- **On a phone:** the panel opens full screen, the map comes back when a route is found, and swiping sideways changes tabs
 - **Draw:** tap, drag, insert, remove, undo
 - **Navigate:** turn instructions, distance left, off-route alert
 - **Import and export:** GPX in and out, Google Maps links, steps for Strava
