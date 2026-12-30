@@ -82,7 +82,13 @@
         <select id="sort" aria-label="Sort"><option value="new">Newest first</option><option value="short">Shortest first</option><option value="long">Longest first</option></select>
       </div>
       <ul id="saved-list" class="cards"></ul>
-      <label class="file">Import a GPX file, from Strava for example<input type="file" id="import" accept=".gpx,application/gpx+xml"></label>
+      <h2>Import and share</h2>
+      <p>Send your routes to your phone or laptop, by mail for example, and open the file there.</p>
+      <div class="row">
+        <button type="button" id="send">Send my routes</button>
+        <button type="button" id="paste">Paste routes</button>
+      </div>
+      <label class="file">Open a file with Detourist routes, or a GPX file from Strava for example<input type="file" id="import" accept=".txt,.json,.gpx,text/plain,application/json,application/gpx+xml"></label>
       <h2>Addresses</h2>
       <ul id="address-list"></ul>
       <div class="place" data-place="address">
@@ -90,7 +96,7 @@
         <div class="field"><input id="address" type="text" placeholder="Search for home, work, a park" autocomplete="off"></div>
         <ul class="suggestions" hidden></ul>
       </div>
-      <p>Routes and addresses are kept in this browser, on this device only.</p>
+      <p>Routes and addresses are kept in this browser, on this device only, until you send them yourself.</p>
     </section>
 
     <button type="button" id="back" hidden>All saved routes</button>

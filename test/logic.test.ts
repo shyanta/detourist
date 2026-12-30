@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { isBackup, merge, pack, unpack } from '../src/lib/backup.ts';
 import { ascent, bearing, cumulative, decodePolyline, destination, distance, resample } from '../src/lib/geo.ts';
 import { generate, placeStops, repeatedShare, sharedShare, tolerance } from '../src/lib/generator.ts';
 import { directionsUrl, fillStops, matchShare, toGoogle } from '../src/lib/google.ts';
@@ -261,4 +262,40 @@ test('text route keeps its strokes', async () => {
   const result = await generateShape({ design, start: utrecht, target: 15000 }, fakeTrue);
   assert.ok(result && result.withinTolerance, `${result?.route.distance} m, ${result?.likeness}`);
   assert.ok(result.likeness > 0.8, `likeness ${result.likeness}`);
+});
+
+const savedRoute = (id: string) => ({
+  id, name: 'Caf\u00e9 "loop"', sport: 'run' as const, savedAt: '2026-12-30T10:00:00.000Z',
+  route: { ...line([utrecht, amersfoort]), distance: 12345.6, elevation: [1, 2], maneuvers: [{ text: 'Turn left.', at: 10 }] },
+});
+const home = { id: 'h', name: 'Home', full: 'Street 1', at: utrecht, isStart: true };
+
+test('routes and addresses survive the trip to another device', () => {
+  const text = pack([savedRoute('a')], [home]);
+  assert.ok(isBackup(text));
+  assert.deepEqual(unpack(text), { routes: [savedRoute('a')], addresses: [home], broken: 0 });
+  // A mail app wraps lines and adds a signature.
+  const mailed = `Hi!\n${text.replace(/(.{76})/g, '$1\r\n')}\n\nSent from my phone`;
+  assert.deepEqual(unpack(mailed).routes, [savedRoute('a')]);
+});
+
+test('a damaged or strange backup is refused or cleaned', () => {
+  const text = pack([savedRoute('a')]);
+  assert.throws(() => unpack(text.slice(0, -40)), /not complete/);
+  assert.throws(() => unpack('hello'), /not complete/);
+  assert.throws(() => unpack('{"kind":"other"}'), /not Detourist/);
+  assert.throws(() => unpack(text.replace('"version":1', '"version":2')), /newer version/);
+  const odd = JSON.parse(text);
+  odd.routes.push({ ...savedRoute('b'), route: { ...savedRoute('b').route, coords: [[999, 0], [1, 1]] } }, null, { id: 'c' });
+  odd.routes[0].extra = 'x';
+  const result = unpack(JSON.stringify(odd));
+  assert.equal(result.broken, 3);
+  assert.deepEqual(result.routes, [savedRoute('a')]);
+});
+
+test('merging adds only what is new', () => {
+  const mine = [{ ...savedRoute('a'), name: 'Renamed here' }];
+  const { all, added } = merge(mine, [savedRoute('a'), savedRoute('b'), savedRoute('b')]);
+  assert.equal(added, 1);
+  assert.deepEqual(all.map((r) => r.name), ['Renamed here', 'Caf\u00e9 "loop"']);
 });

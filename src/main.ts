@@ -1,5 +1,6 @@
 import './style.css';
 import type { Marker } from 'maplibre-gl';
+import { isBackup, merge, pack, unpack } from './lib/backup.ts';
 import { ascent, cumulative, distance, nearestOnLine } from './lib/geo.ts';
 import { generate, repeatedShare, type Option } from './lib/generator.ts';
 import { toGoogle } from './lib/google.ts';
@@ -733,11 +734,88 @@ $<HTMLInputElement>('import').onchange = async (event) => {
   if (!file) return;
   try {
     if (file.size > 10 * 1024 * 1024) throw new Error('This file is larger than 10 MB.');
-    const imported = fromGpx(await file.text());
-    open(imported);
-    say(`Imported "${imported.name}". Check that Run or Bike is right, then save it or send it on.`);
+    const text = await file.text();
+    if (isBackup(text)) report(receive(text));
+    else {
+      const imported = fromGpx(text);
+      open(imported);
+      say(`Imported "${imported.name}". Check that Run or Bike is right, then save it or send it on.`);
+    }
   } catch (error) { fail(error); }
   input.value = '';
+};
+
+// ---------- To another device ----------
+
+const count = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
+
+/** Adds routes and addresses from another device, and tells what happened. */
+function receive(text: string): string {
+  const { routes, addresses, broken } = unpack(text);
+  const r = merge(loadRoutes(), routes);
+  const mine = loadAddresses();
+  const hasStart = mine.some((a) => a.isStart);
+  const a = merge(mine, addresses.map((x) => ({ ...x, isStart: x.isStart && !hasStart })));
+  r.all.sort((x, y) => y.savedAt.localeCompare(x.savedAt));
+  const noRoom = new Error('This browser has no room to save these routes.');
+  if (r.added && !storeRoutes(r.all)) throw noRoom;
+  if (a.added && !storeAddresses(a.all)) throw noRoom;
+  addresses.forEach((x) => remember(x.at, x.name));
+  if (r.added || a.added) keepData();
+  const known = routes.length - r.added;
+  return [
+    `${count(r.added, 'route')}${a.added ? ` and ${count(a.added, 'address', 'addresses')}` : ''} added.`,
+    known ? `${count(known, 'route was', 'routes were')} already here.` : '',
+    broken ? `${count(broken, 'item')} could not be read.` : '',
+  ].filter(Boolean).join(' ');
+}
+
+function report(result: string) {
+  renderSaved();
+  dialog('Your routes', p(result));
+}
+
+$('send').onclick = () => {
+  const routes = loadRoutes();
+  const addresses = loadAddresses();
+  if (!routes.length && !addresses.length) return dialog('Send my routes', p('There is nothing to send yet. Save a route first.'));
+  const withAddresses = Object.assign(document.createElement('input'), { type: 'checkbox', checked: !routes.length });
+  const label = document.createElement('label');
+  label.append(withAddresses, ` Also send ${count(addresses.length, 'saved address', 'saved addresses')}`);
+  const text = () => pack(routes, withAddresses.checked ? addresses : []);
+  // Browsers do not let every kind of file be shared. Plain text always works, also in mail.
+  const file = () => new File([text()], `detourist-routes-${new Date().toISOString().slice(0, 10)}.txt`, { type: 'text/plain' });
+  const note = p('');
+  note.setAttribute('role', 'status');
+  const share = button('Mail or share the file', async () => {
+    try { await navigator.share({ files: [file()], title: 'My Detourist routes' }); }
+    catch (error) { if ((error as Error).name !== 'AbortError') note.textContent = 'Sharing did not work here. Download the file and attach it to a mail.'; }
+  });
+  const save = button('Download the file', () => { downloadFile(file()); note.textContent = 'Downloaded. Attach the file to a mail to yourself.'; });
+  const copy = button('Copy as text', async () => {
+    try { await navigator.clipboard.writeText(text()); note.textContent = 'Copied. Paste it in a mail, then use "Paste routes" on the other device.'; }
+    catch { note.textContent = 'Copying did not work here. Download the file instead.'; }
+  });
+  const canShare = !!navigator.canShare?.({ files: [file()] });
+  (canShare ? share : save).className = 'primary';
+  dialog('Send my routes',
+    p(`${count(routes.length, 'route')} to send. On the other device, open Detourist, go to Saved and open the file.`),
+    ...(addresses.length ? [label] : []),
+    p('Routes and addresses can show where you live, so only send them to people you trust.'),
+    ...(canShare ? [share] : []), save, copy, note);
+};
+
+$('paste').onclick = () => {
+  const area = Object.assign(document.createElement('textarea'), { placeholder: 'Paste the copied text here' });
+  area.setAttribute('aria-label', 'Copied routes');
+  const note = p('');
+  note.setAttribute('role', 'alert');
+  const add = button('Add routes', () => {
+    try { report(receive(area.value)); } catch (error) { note.textContent = (error as Error).message; }
+  });
+  add.className = 'primary';
+  dialog('Paste routes', p('Use the text you copied on the other device with "Copy as text".'), area, add, note);
+  area.focus();
 };
 
 // ---------- Send to other apps ----------
@@ -753,9 +831,12 @@ const link = (text: string, href: string) => Object.assign(document.createElemen
 
 function download() {
   if (!current) return;
-  const url = URL.createObjectURL(new Blob([toGpx(current.name, current.route)], { type: 'application/gpx+xml' }));
-  const a = Object.assign(document.createElement('a'), { href: url, download: `${current.name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'route'}.gpx` });
-  a.click();
+  const file = `${current.name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'route'}.gpx`;
+  downloadFile(new File([toGpx(current.name, current.route)], file, { type: 'application/gpx+xml' }));
+}
+function downloadFile(file: File) {
+  const url = URL.createObjectURL(file);
+  Object.assign(document.createElement('a'), { href: url, download: file.name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 $('gpx').onclick = download;
