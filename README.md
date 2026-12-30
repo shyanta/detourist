@@ -1,0 +1,57 @@
+# Detourist
+
+Plan running and cycling routes that are exactly as long as you want, anywhere in the world.
+Pick a start, a different finish if you like, and a distance. **Proof of concept, not production-ready.**
+
+Try it: https://shyanta.github.io/detourist/
+
+## Run it
+
+```bash
+pnpm install --ignore-scripts
+```
+
+```bash
+pnpm dev
+```
+
+Add `?simulate` to the address to try navigation from your desk, including going off route.
+
+| Command | Does |
+|---|---|
+| `pnpm test` | Unit tests, no network |
+| `pnpm try:generator` | Real routes in four places (`--all` for eight) |
+| `pnpm build` | Type check and production build in `dist`, which is published from the `gh-pages` branch |
+
+## What it does
+
+- **By distance:** loops or start-to-finish, up to three options within 5% (or 300 m)
+- **Draw it:** tap, drag, insert, remove, undo
+- **Navigate:** turn instructions, distance left, off-route alert
+- **Import and export:** GPX in and out, Google Maps links, steps for Strava
+- **My routes:** saved in this browser
+
+## How it works
+
+| Need | Service | Key |
+|---|---|---|
+| Map | OpenFreeMap (OpenStreetMap data) with MapLibre | None |
+| Routes | Public Valhalla server by FOSSGIS | None |
+| Address search | Photon by Komoot | None |
+
+There is no server of our own. The generator is in `src/lib/generator.ts`: it places stops on a circle (loop) or
+an ellipse (different finish), routes through them, and resizes the shape until the distance fits.
+
+**Privacy:** route points and searches go to the services above. Your live location during navigation stays on
+your device. Google receives route points only when you open a Google Maps link.
+
+## Shortcuts to fix before other people use it
+
+- The routing server is a shared demo: about one request per second, 10 points per request, no guarantees.
+  Finding routes took 5 to 30 seconds. Its maintainers ask to be told about apps published to end users.
+  Production needs our own routing server.
+- No accounts or sync. Clearing the browser deletes the saved routes.
+- Navigation pauses when the screen locks. No offline mode, no voice.
+- Road works and temporary closures are not considered, by choice.
+- Google Maps may choose other roads between the stops.
+- Real GPS, real phones and other browsers have not been tested.

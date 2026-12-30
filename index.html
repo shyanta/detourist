@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffcc00">
+  <meta name="description" content="Plan running and cycling routes that are exactly as long as you want.">
+  <title>Detourist</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="manifest" href="/manifest.webmanifest">
+</head>
+<body>
+  <div id="map" aria-label="Map"></div>
+
+  <main id="panel">
+    <header>
+      <img src="/icon.svg" alt="" width="40" height="40">
+      <h1>Detourist</h1>
+      <div class="segmented" role="group" aria-label="Sport">
+        <button type="button" data-sport="run">Run</button>
+        <button type="button" data-sport="bike">Bike</button>
+      </div>
+    </header>
+
+    <div class="tabs" role="group" aria-label="How to plan">
+      <button type="button" data-mode="distance">By distance</button>
+      <button type="button" data-mode="draw">Draw it</button>
+      <button type="button" data-mode="saved">My routes</button>
+    </div>
+
+    <form id="distance-form" autocomplete="off">
+      <div class="place" data-place="start">
+        <label for="start">Start</label>
+        <div class="field"><input id="start" type="text" placeholder="Search, or tap the map">
+          <button type="button" id="locate">Use my location</button></div>
+        <ul class="suggestions" hidden></ul>
+      </div>
+      <div class="place" data-place="finish">
+        <label for="finish">Finish</label>
+        <div class="field"><input id="finish" type="text" placeholder="Same as start">
+          <button type="button" id="clear-finish" hidden>Make it a loop</button></div>
+        <ul class="suggestions" hidden></ul>
+      </div>
+      <div class="distance-row">
+        <label for="km">Distance</label>
+        <div class="km"><input id="km" type="number" inputmode="decimal" min="1" step="0.1" required><span>km</span></div>
+        <div id="presets"></div>
+      </div>
+      <div class="checks">
+        <label><input type="checkbox" id="avoid-hills"> Avoid hills</label>
+        <label id="unpaved-label"><input type="checkbox" id="avoid-unpaved"> Avoid rough surfaces</label>
+      </div>
+      <button class="primary" id="generate">Find a detour</button>
+    </form>
+
+    <section id="draw-tools" hidden>
+      <p>Tap the map to add points. Drag a point to move it, tap it to remove it, or tap the line to add one in between.</p>
+      <div class="row">
+        <button type="button" id="undo">Undo</button>
+        <button type="button" id="close-loop">Back to start</button>
+        <button type="button" id="clear">Clear</button>
+      </div>
+    </section>
+
+    <section id="saved" hidden>
+      <label class="file">Import a GPX file, from Strava for example<input type="file" id="import" accept=".gpx,application/gpx+xml"></label>
+      <ul id="saved-list"></ul>
+    </section>
+
+    <p id="status" role="status"></p>
+
+    <section id="result" hidden>
+      <div id="options" role="group" aria-label="Routes found"></div>
+      <h2 id="route-name"></h2>
+      <dl id="stats"></dl>
+      <svg id="profile" viewBox="0 0 300 48" preserveAspectRatio="none" role="img" aria-label="Elevation profile"></svg>
+      <button type="button" class="primary" id="navigate">Start navigation</button>
+      <div class="row">
+        <button type="button" id="edit">Edit</button>
+        <button type="button" id="save">Save</button>
+        <button type="button" id="google">Google Maps</button>
+        <button type="button" id="strava">Strava</button>
+        <button type="button" id="gpx">GPX file</button>
+      </div>
+    </section>
+  </main>
+
+  <section id="nav" hidden aria-label="Navigation">
+    <div id="nav-sign"><strong id="nav-distance"></strong><span id="nav-text" aria-live="polite"></span></div>
+    <div id="nav-bar"><span><strong id="nav-left"></strong> to go</span><span id="nav-note"></span>
+      <button type="button" id="nav-stop">Stop</button></div>
+  </section>
+
+  <dialog id="dialog"><h2></h2><div class="body"></div><form method="dialog"><button>Close</button></form></dialog>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

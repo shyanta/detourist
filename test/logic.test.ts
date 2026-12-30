@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { ascent, bearing, cumulative, decodePolyline, destination, distance, resample } from '../src/lib/geo.ts';
+import { generate, placeStops, repeatedShare, tolerance } from '../src/lib/generator.ts';
+import { directionsUrl, fillStops, matchShare, toGoogle } from '../src/lib/google.ts';
+import { toGpx } from '../src/lib/gpx.ts';
+import { Navigator } from '../src/lib/navigation.ts';
+import { chunk, join, requestBody } from '../src/lib/routing.ts';
+import type { Pt, Route } from '../src/lib/types.ts';
+
+const utrecht: Pt = [5.1101, 52.0894];
+const amersfoort: Pt = [5.3745, 52.1537];
+const line = (coords: Pt[], factor = 1): Route => ({ coords, stops: coords, distance: cumulative(coords).at(-1)! * factor, elevation: [], maneuvers: [] });
+/** A pretend router: straight lines, but roads are 25% longer. */
+const fake = async (stops: Pt[]) => line(stops, 1.25);
+
+test('distance, bearing and destination agree', () => {
+  for (const p of [utrecht, [151.2, -33.87] as Pt, [-70, 64] as Pt]) {
+    const q = destination(p, 73, 5000);
+    assert.ok(Math.abs(distance(p, q) - 5000) < 1);
+    assert.ok(Math.abs(bearing(p, q) - 73) < 0.1);
+  }
+});
+
+test('destination wraps around the date line', () => {
+  const p = destination([179.99, 0], 90, 5000);
+  assert.ok(p[0] < -179.9);
+});
+
+test('decodes the documented polyline example', () => {
+  assert.deepEqual(decodePolyline('_p~iF~ps|U_ulLnnqC_mqNvxq`@', 1e5), [[-120.2, 38.5], [-120.95, 40.7], [-126.453, 43.252]]);
+});
+
+test('ascent ignores sensor wobble', () => {
+  assert.equal(ascent([10, 13, 9, 14, 10, 12, 9, 13]), 0);
+  const hill = Array.from({ length: 101 }, (_, i) => 50 - Math.abs(i - 50) + (i % 2) * 3);
+  assert.ok(Math.abs(ascent(hill) - 50) < 8);
+});
+
+test('ellipse stops give the requested straight-line length', () => {
+  const [a, b] = placeStops(utrecht, amersfoort, 30000, 0, 0);
+  for (const p of [a, b]) assert.ok(Math.abs(distance(utrecht, p) + distance(p, amersfoort) - 30000) < 150);
+});
+
+for (const [name, finish, target] of [['start to finish', amersfoort, 40000], ['loop', undefined, 10000]] as const) {
+  test(`generator hits the distance: ${name}`, async () => {
+    const result = await generate({ start: utrecht, finish, target }, fake);
+    assert.equal(result.kind, 'ok');
+    if (result.kind !== 'ok') return;
+    assert.equal(result.options.length, 3);
+    for (const { route } of result.options) {
+      assert.ok(Math.abs(route.distance - target) <= tolerance(target));
+      assert.deepEqual(route.coords[0], utrecht);
+      assert.deepEqual(route.coords.at(-1), finish ?? utrecht);
+    }
+  });
+}
+
+test('generator reports a distance shorter than the shortest route', async () => {
+  const result = await generate({ start: utrecht, finish: amersfoort, target: 10000 }, fake);
+  assert.equal(result.kind, 'too_short');
+});
+
+test('generator survives unroutable areas and stops on outages', async () => {
+  const fail = (code: string) => async () => { throw Object.assign(new Error('x'), { code }); };
+  assert.equal((await generate({ start: utrecht, target: 10000 }, fail('no_route'))).kind, 'none');
+  await assert.rejects(generate({ start: utrecht, target: 10000 }, fail('busy')));
+});
+
+test('there and back counts as repeated', () => {
+  assert.ok(repeatedShare(line([utrecht, amersfoort, utrecht])) > 0.45);
+  assert.ok(repeatedShare(line([utrecht, amersfoort])) < 0.01);
+});
+
+test('Google links use lat,lon and stay within the stop and length limits', async () => {
+  const coords = Array.from({ length: 25 }, (_, i) => destination(utrecht, i * 15, 4000 + (i % 3) * 900));
+  for (const max of [3, 9]) {
+    const { legs } = await toGoogle({ coords }, 'bike', max, fake);
+    for (const leg of legs) {
+      assert.ok(leg.stops.length - 2 <= max);
+      assert.ok(leg.url.length <= 2048);
+    }
+  }
+  const url = new URL(directionsUrl([utrecht, amersfoort], 'run'));
+  assert.equal(url.searchParams.get('origin'), '52.08940,5.11010');
+  assert.equal(url.searchParams.get('travelmode'), 'walking');
+});
+
+test('match share is 1 for the same line and 0 for a distant one', () => {
+  assert.equal(matchShare([utrecht, amersfoort], [utrecht, amersfoort]), 1);
+  assert.equal(matchShare([utrecht, destination(utrecht, 0, 2000)], [amersfoort, destination(amersfoort, 0, 2000)]), 0);
+});
+
+test('GPX escapes names', () => {
+  assert.ok(!toGpx('<script>&"', line([utrecht, amersfoort])).includes('<script>'));
+});
+
+test('hills and surfaces reach the router', () => {
+  const body = requestBody([utrecht, amersfoort], 'bike', { avoidHills: true, avoidUnpaved: true }) as any;
+  assert.equal(body.costing_options.bicycle.use_hills, 0);
+  assert.equal(body.costing_options.bicycle.avoid_bad_surfaces, 0.9);
+});
+
+test('navigation follows a loop in order', () => {
+  const loop = resample([0, 90, 180, 270, 360].map((h) => destination(utrecht, h, 1000)), 20);
+  const nav = new Navigator(line(loop));
+  let last = -1;
+  loop.forEach((p, i) => {
+    const { along, offRoute } = nav.update(p, 5, i * 5000);
+    assert.ok(along >= last - 1, `went back at ${i}`);
+    assert.ok(!offRoute);
+    last = along;
+  });
+  assert.ok(nav.update(loop.at(-1)!, 5, 1e9).finished);
+});
+
+test('off route only after ten seconds, and not on a vague fix', () => {
+  const nav = new Navigator(line([utrecht, destination(utrecht, 0, 3000)]));
+  const aside = destination(utrecht, 90, 90);
+  nav.update(utrecht, 5, 0);
+  assert.equal(nav.update(aside, 5, 1000).offRoute, false);
+  assert.equal(nav.update(aside, 5, 12000).offRoute, true);
+  assert.equal(nav.update(aside, 60, 30000).offRoute, false);
+});
+
+test('more than ten stops are split, and joined without early arrivals', () => {
+  const stops = Array.from({ length: 23 }, (_, i) => destination(utrecht, 0, i * 500));
+  const groups = chunk(stops);
+  assert.ok(groups.every((g) => g.length >= 2 && g.length <= 10));
+  groups.slice(1).forEach((g, i) => assert.equal(g[0], groups[i].at(-1)));
+  assert.equal(groups.at(-1)!.at(-1), stops.at(-1));
+  assert.equal(chunk(stops.slice(0, 10)).length, 1);
+  const parts = groups.map((g) => ({ ...line(g), maneuvers: [{ text: 'go', at: 0 }, { text: 'arrived', at: 1 }] }));
+  const all = join(parts, stops);
+  assert.ok(Math.abs(all.distance - 11000) < 1);
+  assert.equal(all.maneuvers.filter((m) => m.text === 'arrived').length, 1);
+  assert.ok(all.maneuvers.at(-2)!.at > 8000);
+});
+
+test('spare Google stops fill the gaps in route order', () => {
+  const road = [utrecht, destination(utrecht, 0, 10000)];
+  const stops = fillStops(road, road, 3);
+  assert.equal(stops.length, 5);
+  const far = stops.map((p) => distance(utrecht, p));
+  assert.deepEqual(far, [...far].sort((a, b) => a - b));
+});
