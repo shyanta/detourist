@@ -1,6 +1,6 @@
 import './style.css';
 import type { Marker } from 'maplibre-gl';
-import { isBackup, merge, pack, unpack } from './lib/backup.ts';
+import { isBackup, lengthen, merge, pack, shorten, unpack } from './lib/backup.ts';
 import { ascent, cumulative, distance, nearestOnLine } from './lib/geo.ts';
 import { generate, repeatedShare, type Option } from './lib/generator.ts';
 import { toGoogle } from './lib/google.ts';
@@ -735,7 +735,7 @@ $<HTMLInputElement>('import').onchange = async (event) => {
   try {
     if (file.size > 10 * 1024 * 1024) throw new Error('This file is larger than 10 MB.');
     const text = await file.text();
-    if (isBackup(text)) report(receive(text));
+    if (isBackup(text)) report(await receive(text));
     else {
       const imported = fromGpx(text);
       open(imported);
@@ -750,8 +750,8 @@ $<HTMLInputElement>('import').onchange = async (event) => {
 const count = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
 
 /** Adds routes and addresses from another device, and tells what happened. */
-function receive(text: string): string {
-  const { routes, addresses, broken } = unpack(text);
+async function receive(text: string): Promise<string> {
+  const { routes, addresses, broken } = unpack(await lengthen(text));
   const r = merge(loadRoutes(), routes);
   const mine = loadAddresses();
   const hasStart = mine.some((a) => a.isStart);
@@ -783,26 +783,50 @@ $('send').onclick = () => {
   const label = document.createElement('label');
   label.append(withAddresses, ` Also send ${count(addresses.length, 'saved address', 'saved addresses')}`);
   const text = () => pack(routes, withAddresses.checked ? addresses : []);
+  // Made in advance, because browsers only open mail or copy right after a tap.
+  let short = '';
+  const prepare = async () => {
+    mail.disabled = copy.disabled = true;
+    const full = text();
+    const made = await shorten(full).catch(() => full);
+    if (full !== text()) return; // The box was ticked in the meantime.
+    short = made;
+    mail.disabled = copy.disabled = false;
+  };
+  withAddresses.onchange = () => void prepare();
   // Browsers do not let every kind of file be shared. Plain text always works, also in mail.
   const file = () => new File([text()], `detourist-routes-${new Date().toISOString().slice(0, 10)}.txt`, { type: 'text/plain' });
   const note = p('');
   note.setAttribute('role', 'status');
-  const share = button('Mail or share the file', async () => {
+  const share = button('Share as .txt file', async () => {
     try { await navigator.share({ files: [file()], title: 'My Detourist routes' }); }
     catch (error) { if ((error as Error).name !== 'AbortError') note.textContent = 'Sharing did not work here. Download the file and attach it to a mail.'; }
   });
-  const save = button('Download the file', () => { downloadFile(file()); note.textContent = 'Downloaded. Attach the file to a mail to yourself.'; });
+  const mail = button('Mail as text', () => {
+    const intro = 'My Detourist routes. On the other device, open Detourist, go to Saved, tap "Paste routes" and paste this whole mail.';
+    // Too much text makes some mail apps refuse the mail, computers sooner than phones.
+    const fits = short.length < (matchMedia('(pointer: coarse)').matches ? 60_000 : 8_000);
+    if (!fits) navigator.clipboard.writeText(short).catch(() => { note.textContent = 'These routes are too long for this mail, and copying did not work here. Use the .txt file instead.'; });
+    const body = `${intro}\r\n\r\n${fits ? short : '(Paste the copied text here.)'}\r\n`;
+    const href = `mailto:?subject=${encodeURIComponent('My Detourist routes')}&body=${encodeURIComponent(body)}`;
+    Object.assign(document.createElement('a'), { href }).click();
+    note.textContent = fits
+      ? 'Your mail app should open now. If it does not, use "Copy as text".'
+      : 'These routes are too long to fill in for you. They are copied, so paste them in the mail that opens.';
+  });
+  const save = button('Download .txt file', () => { downloadFile(file()); note.textContent = 'Downloaded. Attach the file to a mail to yourself.'; });
   const copy = button('Copy as text', async () => {
-    try { await navigator.clipboard.writeText(text()); note.textContent = 'Copied. Paste it in a mail, then use "Paste routes" on the other device.'; }
+    try { await navigator.clipboard.writeText(short); note.textContent = 'Copied. Paste it in a mail, then use "Paste routes" on the other device.'; }
     catch { note.textContent = 'Copying did not work here. Download the file instead.'; }
   });
   const canShare = !!navigator.canShare?.({ files: [file()] });
-  (canShare ? share : save).className = 'primary';
+  mail.className = 'primary';
+  void prepare();
   dialog('Send my routes',
-    p(`${count(routes.length, 'route')} to send. On the other device, open Detourist, go to Saved and open the file.`),
+    p(`${count(routes.length, 'route')} to send. On the other device, open Detourist, go to Saved and paste the text or open the file.`),
     ...(addresses.length ? [label] : []),
     p('Routes and addresses can show where you live, so only send them to people you trust.'),
-    ...(canShare ? [share] : []), save, copy, note);
+    mail, copy, ...(canShare ? [share] : []), save, note);
 };
 
 $('paste').onclick = () => {
@@ -810,11 +834,11 @@ $('paste').onclick = () => {
   area.setAttribute('aria-label', 'Copied routes');
   const note = p('');
   note.setAttribute('role', 'alert');
-  const add = button('Add routes', () => {
-    try { report(receive(area.value)); } catch (error) { note.textContent = (error as Error).message; }
+  const add = button('Add routes', async () => {
+    try { report(await receive(area.value)); } catch (error) { note.textContent = (error as Error).message; }
   });
   add.className = 'primary';
-  dialog('Paste routes', p('Use the text you copied on the other device with "Copy as text".'), area, add, note);
+  dialog('Paste routes', p('Paste the text from the mail, or the text you copied on the other device. The whole mail is fine too.'), area, add, note);
   area.focus();
 };
 

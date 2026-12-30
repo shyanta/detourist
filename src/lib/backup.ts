@@ -21,7 +21,63 @@ export function pack(routes: Saved[], addresses: Address[] = []): string {
   });
 }
 
-export const isBackup = (text: string) => text.includes(`"${KIND}"`);
+export const isBackup = (text: string) => text.includes(`"${KIND}"`) || CODE.test(text);
+
+// ---------- Short text, for a mail or message ----------
+
+/** `[detourist1:...]`. The brackets show where it ends, so a cut-off text is noticed. */
+const CODE = /\[detourist1:([^\]]*)\]/;
+const MAX_TEXT = 50 * 1024 * 1024;
+type Packed = { routes: { route: Loose }[] };
+
+/** Each point as the step from the one before, in millionths of a degree. That is shorter and compresses well. */
+const toSteps = (pts: Pt[]) => pts.flatMap((p, i) => p.map((v, k) => Math.round(v * 1e6) - (i ? Math.round(pts[i - 1][k] * 1e6) : 0)));
+function fromSteps(v: unknown): Pt[] | null {
+  const steps = list(v, MAX_POINTS * 2);
+  if (!steps || steps.length % 2 || !steps.every(Number.isInteger)) return null;
+  let [x, y] = [0, 0];
+  return Array.from({ length: steps.length / 2 }, (_, i) => [(x += steps[2 * i] as number) / 1e6, (y += steps[2 * i + 1] as number) / 1e6]);
+}
+
+/** Throws when the result gets larger than any real backup. */
+async function through(bytes: Uint8Array<ArrayBuffer>, stream: CompressionStream | DecompressionStream): Promise<Uint8Array<ArrayBuffer>> {
+  const parts: Uint8Array<ArrayBuffer>[] = [];
+  let size = 0;
+  const reader = new Blob([bytes]).stream().pipeThrough(stream).getReader();
+  for (let next = await reader.read(); !next.done; next = await reader.read()) {
+    if ((size += next.value.length) > MAX_TEXT) { void reader.cancel(); throw new Error('too large'); }
+    parts.push(next.value);
+  }
+  return new Uint8Array(await new Blob(parts).arrayBuffer());
+}
+
+/** The same contents as `pack`, about a fifth of the length. */
+export async function shorten(packed: string): Promise<string> {
+  const data = JSON.parse(packed) as Packed;
+  for (const { route } of data.routes) for (const key of ['coords', 'stops']) route[key] = toSteps(route[key] as Pt[]);
+  const bytes = await through(new TextEncoder().encode(JSON.stringify(data)), new CompressionStream('deflate-raw'));
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return `[detourist1:${btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}]`;
+}
+
+/** Reads what `shorten` made. Anything else comes back as it is. */
+export async function lengthen(input: string): Promise<string> {
+  const incomplete = new Error('This text is not complete. Copy all of it, or use the file.');
+  const code = CODE.exec(input)?.[1];
+  if (code === undefined) { if (input.includes('[detourist1:')) throw incomplete; return input; }
+  try {
+    // Mail apps add line breaks, and "> " when replying or forwarding.
+    const binary = atob(code.replace(/[^\w-]/g, '').replace(/-/g, '+').replace(/_/g, '/'));
+    const bytes = await through(Uint8Array.from(binary, (c) => c.charCodeAt(0)), new DecompressionStream('deflate-raw'));
+    const data = JSON.parse(new TextDecoder().decode(bytes)) as Loose;
+    for (const item of list(data.routes, MAX_ITEMS) ?? []) {
+      const route = object(object(item).route);
+      for (const key of ['coords', 'stops']) route[key] = fromSteps(route[key]);
+    }
+    return JSON.stringify(data);
+  } catch { throw incomplete; }
+}
 
 const MAX_ITEMS = 2000;
 const MAX_POINTS = 100_000;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isBackup, merge, pack, unpack } from '../src/lib/backup.ts';
+import { isBackup, lengthen, merge, pack, shorten, unpack } from '../src/lib/backup.ts';
 import { ascent, bearing, cumulative, decodePolyline, destination, distance, resample } from '../src/lib/geo.ts';
 import { generate, placeStops, repeatedShare, sharedShare, tolerance } from '../src/lib/generator.ts';
 import { directionsUrl, fillStops, matchShare, toGoogle } from '../src/lib/google.ts';
@@ -298,4 +298,25 @@ test('merging adds only what is new', () => {
   const { all, added } = merge(mine, [savedRoute('a'), savedRoute('b'), savedRoute('b')]);
   assert.equal(added, 1);
   assert.deepEqual(all.map((r) => r.name), ['Renamed here', 'Caf\u00e9 "loop"']);
+});
+
+test('the short text holds the same routes, also after a trip by mail', async () => {
+  // A wavy 10 km line, with about as many points as a real route.
+  const coords = Array.from({ length: 600 }, (_, i) => destination(utrecht, i * 0.6, 1500 + 40 * Math.sin(i * 1.7)).map((v) => Number(v.toFixed(6))) as Pt);
+  const real = { ...savedRoute('a'), route: { ...savedRoute('a').route, coords } };
+  const full = pack([real], [home]);
+  const short = await shorten(full);
+  assert.ok(isBackup(short));
+  assert.ok(short.length < full.length / 3, `${short.length} of ${full.length}`);
+  assert.deepEqual(unpack(await lengthen(short)), unpack(full));
+  const mailed = `Routes [see below]:\r\n${short.replace(/(.{70})/g, '$1\r\n> ')}\r\nSent from my phone [x]`;
+  assert.deepEqual(unpack(await lengthen(mailed)), unpack(full));
+});
+
+test('a cut or damaged short text is refused, the long text still works', async () => {
+  const full = pack([savedRoute('a')]);
+  const short = await shorten(full);
+  await assert.rejects(lengthen(short.slice(0, -20)), /not complete/);
+  await assert.rejects(lengthen(short.replace(/.{30}\]$/, ']')), /not complete/);
+  assert.equal(await lengthen(full), full);
 });
