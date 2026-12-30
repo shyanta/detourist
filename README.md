@@ -35,7 +35,7 @@ Before publishing, raise `version` in `package.json` ([semver](https://semver.or
 - **Recenter:** after moving the map, one tap shows the whole route again, or your position while navigating
 - **On a phone:** the panel opens full screen, the map comes back when a route is found, and swiping sideways changes tabs
 - **Draw:** tap, drag, insert, remove, undo
-- **Navigate:** turn instructions, distance left, off-route alert
+- **Navigate:** the map turns with you so forward is up, turn instructions, distance left, off-route alert
 - **Import and export:** GPX in and out, Google Maps links, steps for Strava
 - **Saved:** routes and addresses, kept in this browser (localStorage). One address can be your default start.
 

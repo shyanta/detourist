@@ -7,7 +7,7 @@ import { directionsUrl, fillStops, matchShare, toGoogle } from '../src/lib/googl
 import { toGpx } from '../src/lib/gpx.ts';
 import { cleanText, LETTERS, textOutline } from '../src/lib/letters.ts';
 import { fullAddress, routeName, shortAddress } from '../src/lib/names.ts';
-import { Navigator } from '../src/lib/navigation.ts';
+import { Heading, Navigator } from '../src/lib/navigation.ts';
 import { chunk, fetchRoute, join, requestBody } from '../src/lib/routing.ts';
 import { generateShape, likeness, placeShape, SHAPES, drawingDetail, shapeDesign, shapeStops, shapeTolerance, textDesign, trimDetours, type ShapeId } from '../src/lib/shapes.ts';
 import type { Pt, Route } from '../src/lib/types.ts';
@@ -125,6 +125,26 @@ test('off route only after ten seconds, and not on a vague fix', () => {
   assert.equal(nav.update(aside, 5, 1000).offRoute, false);
   assert.equal(nav.update(aside, 5, 12000).offRoute, true);
   assert.equal(nav.update(aside, 60, 30000).offRoute, false);
+});
+
+test('heading follows real movement only', () => {
+  const near = (a: number | null, b: number, within = 5) => assert.ok(a !== null && Math.abs(((a - b + 540) % 360) - 180) < within, `${a} is not ${b}`);
+  const h = new Heading();
+  assert.equal(h.update(utrecht, 5), null);
+  let at = utrecht;
+  let value: number | null = null;
+  const walk = (way: number, steps: number) => { for (let i = 0; i < steps; i++) { at = destination(at, way, 3); value = h.update(at, 5); } };
+  walk(90, 10); near(value, 90);
+  walk(355, 10); near(value, 355); // Through north.
+  // Waiting at a crossing with a wobbling location: still when the device knows its speed, else nearly.
+  const still = value;
+  for (let i = 0; i < 20; i++) assert.equal(h.update(destination(at, i * 77, 4), 8, null, 0), still);
+  for (let i = 0; i < 20; i++) near(h.update(destination(at, i * 77, 4), 8), 355, 20);
+  // The device knows better in a corner, but not when it stands still.
+  near(h.update(at, 5, 180, 3), 180);
+  near(new Heading().update(at, 5, 180, 3), 180);
+  assert.equal(new Heading().update(at, 5, 180, 0), null);
+  assert.equal(new Heading().update(at, 5, NaN, 3), null);
 });
 
 test('more than ten stops are split, and joined without early arrivals', () => {

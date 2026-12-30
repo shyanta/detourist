@@ -1,4 +1,4 @@
-import { cumulative, nearestOnLine } from './geo.ts';
+import { bearing, cumulative, distance, nearestOnLine } from './geo.ts';
 import type { Maneuver, Pt, Route } from './types.ts';
 
 export interface Progress {
@@ -47,5 +47,29 @@ export class Navigator {
       finished: !strayed && total - along < 25,
       next: next && { ...next, in: next.at - along },
     };
+  }
+}
+
+/** The compass direction someone moves in. */
+export class Heading {
+  private trail: Pt[] = [];
+  private value: number | null = null;
+
+  /** `course` and `speed` (m/s) come from the device, which does not always know them. */
+  update(at: Pt, accuracy: number, course?: number | null, speed?: number | null): number | null {
+    // Waiting at a crossing. The location still wobbles then, and the map should not.
+    if (typeof speed === 'number' && speed < 0.5) return this.value;
+    // Far enough back that the direction is mostly real movement, not noise.
+    const enough = Math.max(12, 2 * accuracy);
+    let from = this.trail.length - 1;
+    while (from >= 0 && distance(this.trail[from], at) < enough) from--;
+    if (from >= 0) {
+      this.value = bearing(this.trail[from], at);
+      this.trail.splice(0, from);
+    }
+    this.trail.push(at);
+    // Quicker in corners than looking back.
+    if (typeof course === 'number' && Number.isFinite(course) && (speed ?? 0) > 0.7) this.value = course;
+    return this.value;
   }
 }
