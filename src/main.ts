@@ -4,12 +4,13 @@ import { ascent, cumulative, distance, nearestOnLine } from './lib/geo.ts';
 import { generate, type Option } from './lib/generator.ts';
 import { toGoogle } from './lib/google.ts';
 import { fromGpx, toGpx } from './lib/gpx.ts';
+import { routeName } from './lib/names.ts';
 import { fetchRoute } from './lib/routing.ts';
 import type { Preferences, Pt, Route, RouteFn, Sport } from './lib/types.ts';
 import { fit, map, pin, show } from './map.ts';
 import { startNavigation } from './nav.ts';
-import { searchPlaces } from './places.ts';
-import { getActive, loadRoutes, setActive, storeRoutes, type Saved } from './store.ts';
+import { addressOf, remember, searchPlaces, type Place } from './places.ts';
+import { getActive, keepData, loadAddresses, loadRoutes, setActive, storeAddresses, storeRoutes, type Address, type Saved } from './store.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const km = (m: number, digits = 1) => `${(m / 1000).toFixed(digits)} km`;
@@ -26,7 +27,9 @@ let history: Pt[][] = [];
 let options: Option[] = [];
 let current: { name: string; route: Route } | null = null;
 let markers: Marker[] = [];
-let seed = 0;
+/** Where the generator continues when asked for more. */
+let searchFrom = 0;
+let searching = false;
 /** Goes up with every new request, so late answers to old ones are ignored. */
 let ticket = 0;
 
@@ -43,6 +46,77 @@ function say(text: string, error = false) {
   $('status').textContent = text;
   $('status').classList.toggle('error', error);
 }
+const climb = (r: Route) => (r.elevation.length ? `${Math.round(ascent(r.elevation))} m climb` : 'climb unknown');
+
+function button(text: string, onclick: () => void, label = text) {
+  const b = Object.assign(document.createElement('button'), { type: 'button', textContent: text, onclick });
+  b.setAttribute('aria-label', label);
+  return b;
+}
+
+/** Small drawing of the route's shape, so routes can be told apart at a glance. */
+function thumbnail({ coords }: Route) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const step = Math.max(1, Math.ceil(coords.length / 120));
+  const pts = coords.filter((_, i) => i % step === 0 || i === coords.length - 1);
+  const k = Math.cos((coords[0][1] * Math.PI) / 180);
+  const xs = pts.map((c) => c[0] * k);
+  const ys = pts.map((c) => -c[1]);
+  const [x0, y0] = [Math.min(...xs), Math.min(...ys)];
+  const [w, h] = [Math.max(...xs) - x0, Math.max(...ys) - y0];
+  const scale = 44 / Math.max(w, h, 1e-9);
+  const at = pts.map((_, i) => [28 + (xs[i] - x0 - w / 2) * scale, 28 + (ys[i] - y0 - h / 2) * scale].map((v) => v.toFixed(1)));
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 56 56');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const width of ['6', '2.5']) {
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', `M${at.map((a) => a.join(',')).join('L')}`);
+    path.setAttribute('stroke-width', width);
+    svg.append(path);
+  }
+  const dot = document.createElementNS(NS, 'circle');
+  dot.setAttribute('cx', at[0][0]);
+  dot.setAttribute('cy', at[0][1]);
+  dot.setAttribute('r', '4');
+  svg.append(dot);
+  return svg;
+}
+
+function card(route: Route, title: string, detail: string, selected: boolean, onclick: () => void) {
+  const b = Object.assign(document.createElement('button'), { type: 'button', className: 'card', onclick });
+  const text = document.createElement('span');
+  text.append(Object.assign(document.createElement('strong'), { textContent: title }), Object.assign(document.createElement('small'), { textContent: detail }));
+  b.append(thumbnail(route), text);
+  b.setAttribute('aria-pressed', String(selected));
+  return b;
+}
+
+/** Asks for a name in the app itself. Resolves to null when cancelled. */
+function askName(title: string, value: string): Promise<string | null> {
+  const el = $<HTMLDialogElement>('name-dialog');
+  const input = $<HTMLInputElement>('name-input');
+  el.querySelector('h2')!.textContent = title;
+  input.value = value;
+  el.returnValue = '';
+  $('name-cancel').onclick = () => el.close('');
+  el.showModal();
+  input.select();
+  return new Promise((resolve) => el.addEventListener('close', () => resolve(el.returnValue === 'ok' ? input.value.trim() || null : null), { once: true }));
+}
+
+/** Shows a route, and names it after its start, finish and length. */
+function choose(route: Route) {
+  const mine = { name: `Route, ${km(route.distance)}`, route };
+  current = mine;
+  const [a, b] = [route.stops[0], route.stops[route.stops.length - 1]];
+  const loop = distance(a, b) < 100;
+  void Promise.all([addressOf(a), loop ? null : addressOf(b)]).then(([start, finish]) => {
+    mine.name = routeName(start, finish, route.distance);
+    if (current === mine) $('route-name').textContent = mine.name;
+  });
+}
+
 const fail = (error: unknown) => say(error instanceof Error ? error.message : 'Something went wrong. Try again.', true);
 
 // ---------- Drawing the current state ----------
@@ -57,7 +131,10 @@ function render() {
   $('clear-finish').hidden = !places.finish;
   $<HTMLButtonElement>('undo').disabled = !history.length;
   $<HTMLButtonElement>('close-loop').disabled = drawn.length < 2;
-  $('generate').textContent = options.length ? 'Find other detours' : 'Find a detour';
+  $('generate').hidden = options.length > 0;
+  $<HTMLButtonElement>('generate').disabled = searching;
+  $<HTMLButtonElement>('more').disabled = searching;
+  $('more').textContent = searching ? 'Looking...' : 'Find 3 more';
   $('presets').replaceChildren(...PRESETS[sport].map((n) => {
     const b = document.createElement('button');
     b.type = 'button';
@@ -65,6 +142,7 @@ function render() {
     b.onclick = () => { $<HTMLInputElement>('km').value = String(n); changed(); };
     return b;
   }));
+  renderChips();
   renderPins();
   renderResult();
 }
@@ -92,27 +170,23 @@ function renderPins() {
   }
 }
 
+const others = () => options.filter((o) => o.route !== current?.route);
+
 function renderResult() {
   $('result').hidden = !current;
   void show('route', current ? [current.route.coords] : []);
-  void show('others', options.filter((o) => o.route !== current?.route).map((o) => o.route.coords));
+  void show('others', others().map((o) => o.route.coords));
   if (!current) return;
   const { route, name } = current;
-  const climb = (r: Route) => (r.elevation.length ? `${Math.round(ascent(r.elevation))} m` : 'unknown');
-  $('options').replaceChildren(...options.map((o, i) => {
-    const b = document.createElement('button');
-    const big = document.createElement('strong');
-    const small = document.createElement('small');
-    big.textContent = km(o.route.distance);
-    small.textContent = `${climb(o.route)} climb`;
-    b.type = 'button';
-    b.append(big, small);
-    b.setAttribute('aria-pressed', String(o.route === route));
-    b.onclick = () => { current = { name: `Detour ${i + 1}, ${km(o.route.distance)}`, route: o.route }; render(); };
-    return b;
-  }));
+  $('found').hidden = !options.length;
+  $('options-title').textContent = `${options.length} ${options.length === 1 ? 'detour' : 'detours'} found`;
+  $('options').replaceChildren(...options.map((o) => card(
+    o.route, km(o.route.distance),
+    `${climb(o.route)}, ${o.repeated < 0.01 ? 'no road twice' : `${Math.round(o.repeated * 100)}% of the road twice`}`,
+    o.route === route, () => { choose(o.route); render(); },
+  )));
   $('route-name').textContent = name;
-  $('stats').replaceChildren(...[['Distance', km(route.distance, 2)], ['Climb', climb(route)]].map(([k, v]) => {
+  $('stats').replaceChildren(...[['Distance', km(route.distance, 2)], ['Climb', climb(route).replace(/ climb$|^climb /, '')]].map(([k, v]) => {
     const box = document.createElement('div');
     const dt = document.createElement('dt');
     const dd = document.createElement('dd');
@@ -140,32 +214,83 @@ function changed() {
   ticket++;
   options = [];
   current = null;
-  $<HTMLButtonElement>('generate').disabled = false;
+  searchFrom = 0;
+  searching = false;
   say('');
   render();
 }
 
 // ---------- By distance ----------
 
-function setPlace(key: PlaceKey, at: Pt | undefined, name = 'Point on the map') {
+/** Without a name, the address is looked up and filled in when it arrives. */
+function setPlace(key: PlaceKey, at: Pt | undefined, name?: string) {
   if (at) places[key] = at; else delete places[key];
-  $<HTMLInputElement>(key).value = at ? name : '';
+  const input = $<HTMLInputElement>(key);
+  input.value = at ? name ?? 'Point on the map' : '';
   armed = null;
+  if (at && !name) void addressOf(at).then((found) => { if (places[key] === at) input.value = found; });
   changed();
 }
 
-for (const key of ['start', 'finish'] as const) {
-  const input = $<HTMLInputElement>(key);
-  const list = document.querySelector<HTMLUListElement>(`[data-place=${key}] .suggestions`)!;
+function useAddress(key: PlaceKey, address: Address) {
+  remember(address.at, address.name);
+  setPlace(key, address.at, address.name);
+  map.flyTo({ center: address.at, zoom: 13 });
+}
+
+const same = (a: Pt | undefined, b: Pt) => !!a && distance(a, b) < 5;
+
+function renderChips() {
+  const list = loadAddresses();
+  for (const key of ['start', 'finish'] as const) {
+    const at = places[key];
+    const chips = at ? [] : list.map((a) => button(a.name, () => useAddress(key, a), `Use ${a.name} as ${key}`));
+    if (at && !list.some((a) => same(at, a.at))) {
+      chips.push(button('Save this address', () => void addAddress(at, $<HTMLInputElement>(key).value), `Save this ${key} address`));
+    }
+    document.querySelector(`[data-place=${key}] .chips`)!.replaceChildren(...chips);
+  }
+  $('draw-chips').replaceChildren(...list.map((a) => button(`+ ${a.name}`, () => {
+    remember(a.at, a.name);
+    if (!drawn.length) map.flyTo({ center: a.at, zoom: 13 });
+    void redraw([...drawn, a.at]);
+  }, `Add ${a.name} to the route`)));
+}
+
+async function addAddress(at: Pt, full: string) {
+  const list = loadAddresses();
+  const name = await askName('Save this address', list.length ? full.split(',')[0] : 'Home');
+  if (!name) return;
+  // The first address becomes the default start, since that is usually home.
+  if (!storeAddresses([...list, { id: crypto.randomUUID(), name, full, at, isStart: !list.length }])) {
+    return say('This browser has no room to save the address.', true);
+  }
+  keepData();
+  remember(at, name);
+  for (const key of ['start', 'finish'] as const) if (same(places[key], at)) $<HTMLInputElement>(key).value = name;
+  if (current && mode !== 'saved') choose(current.route);
+  render();
+  if (mode === 'saved') renderSaved();
+  say(`Saved "${name}".`);
+}
+
+function applyDefaultStart() {
+  const home = loadAddresses().find((a) => a.isStart);
+  if (home && !places.start && !$<HTMLInputElement>('start').value) { useAddress('start', home); return true; }
+  return false;
+}
+
+function attachSearch(id: string, onPick: (place: Place) => void, onType: (empty: boolean) => void = () => {}) {
+  const input = $<HTMLInputElement>(id);
+  const list = document.querySelector<HTMLUListElement>(`[data-place=${id}] .suggestions`)!;
   let timer = 0;
   let request: AbortController | undefined;
-  input.addEventListener('focus', () => { armed = key; input.select(); });
   input.addEventListener('input', () => {
     clearTimeout(timer);
     request?.abort();
-    delete places[key];
     const query = input.value.trim();
-    if (query.length < 3) { list.hidden = true; if (!query) setPlace(key, undefined); return; }
+    onType(!query);
+    if (query.length < 3) { list.hidden = true; return; }
     timer = window.setTimeout(async () => {
       request = new AbortController();
       try {
@@ -173,28 +298,38 @@ for (const key of ['start', 'finish'] as const) {
         const found = await searchPlaces(query, [lng, lat], request.signal);
         list.replaceChildren(...found.map((place) => {
           const li = document.createElement('li');
-          const b = document.createElement('button');
-          b.type = 'button';
-          b.textContent = place.name;
-          b.onclick = () => { list.hidden = true; setPlace(key, place.at, place.name); map.flyTo({ center: place.at, zoom: 13 }); };
-          li.append(b);
+          li.append(button(place.name, () => { list.hidden = true; onPick(place); }));
           return li;
         }));
         list.hidden = !found.length;
-        say(found.length ? '' : 'No place found. Try another name, or tap the map.');
+        say(found.length ? '' : 'No place found. Try another name.');
       } catch (error) {
-        if ((error as Error).name !== 'AbortError') say('Search is not available right now. Tap the map instead.', true);
+        if ((error as Error).name !== 'AbortError') say('Search is not available right now. Try again in a moment.', true);
       }
     }, 350);
   });
 }
+
+for (const key of ['start', 'finish'] as const) {
+  $<HTMLInputElement>(key).addEventListener('focus', (event) => { armed = key; (event.target as HTMLInputElement).select(); });
+  attachSearch(key, (place) => {
+    const saved = loadAddresses().find((a) => same(place.at, a.at));
+    remember(place.at, saved?.name ?? place.short);
+    setPlace(key, place.at, saved?.name ?? place.name);
+    map.flyTo({ center: place.at, zoom: 13 });
+  }, (empty) => { if (empty) setPlace(key, undefined); else if (places[key]) { delete places[key]; changed(); } });
+}
+attachSearch('address', (place) => {
+  $<HTMLInputElement>('address').value = '';
+  void addAddress(place.at, place.name);
+});
 
 $('locate').onclick = () => {
   say('Finding your location...');
   navigator.geolocation.getCurrentPosition(
     ({ coords }) => {
       const at: Pt = [coords.longitude, coords.latitude];
-      setPlace('start', at, 'My location');
+      setPlace('start', at);
       map.flyTo({ center: at, zoom: 14 });
     },
     () => say('Your location is not available. Allow it in the browser, or tap the map.', true),
@@ -206,46 +341,63 @@ $('km').addEventListener('input', changed);
 $('avoid-hills').addEventListener('change', () => (mode === 'draw' ? void redraw(drawn, false) : changed()));
 $('avoid-unpaved').addEventListener('change', changed);
 
-$('distance-form').addEventListener('submit', async (event) => {
+$('distance-form').addEventListener('submit', (event) => {
   event.preventDefault();
-  const { start, finish } = places;
-  const target = $<HTMLInputElement>('km').valueAsNumber * 1000;
-  if (!start) return say('Choose a start first: search for a place or tap the map.', true);
-  if (!finish && $<HTMLInputElement>('finish').value.trim()) return say('Pick the finish from the list, or empty the field for a loop.', true);
+  if (!places.start) return say('Choose a start first: search for a place or tap the map.', true);
+  if (!places.finish && $<HTMLInputElement>('finish').value.trim()) return say('Pick the finish from the list, or empty the field for a loop.', true);
   const max = sport === 'run' ? 100 : 300;
-  if (!(target >= 1000 && target <= max * 1000)) return say(`Choose a distance between 1 and ${max} km.`, true);
-
-  seed = options.length ? seed + 1 : 0;
+  const wanted = $<HTMLInputElement>('km').valueAsNumber;
+  if (!(wanted >= 1 && wanted <= max)) return say(`Choose a distance between 1 and ${max} km.`, true);
   changed();
-  const mine = ticket;
-  $<HTMLButtonElement>('generate').disabled = true;
+  void search();
+});
+$('more').onclick = () => void search();
+
+/** Finds detours, and adds to the ones already on screen. */
+async function search() {
+  const { start, finish } = places;
+  if (!start || searching) return;
+  const target = $<HTMLInputElement>('km').valueAsNumber * 1000;
+  const before = options;
+  const mine = ++ticket;
+  searching = true;
+  render();
   say('Looking for detours. This can take up to half a minute.');
   try {
+    const go = router();
     const result = await generate({
-      start, finish, target, seed,
+      start, finish, target, from: searchFrom, known: before.map((o) => o.route),
       onProgress: (n) => { if (mine === ticket) say(`Looking for detours. ${n} of 3 found.`); },
     }, (stops, o) => {
       if (mine !== ticket) throw new Error('cancelled');
-      return router()(stops, o);
+      return go(stops, o);
     });
     if (mine !== ticket) return;
-    if (result.kind === 'none') say('No route found here. Try another start or distance.', true);
-    else if (result.kind === 'too_short') {
-      current = { name: 'Shortest route', route: result.shortest };
+    if (result.kind === 'too_short') {
+      choose(result.shortest);
       say(`You need at least ${km(result.shortest.distance)} to get there. This is the shortest route.`);
     } else {
-      options = result.options;
-      const best = options[0].route;
-      current = { name: `Detour 1, ${km(best.distance)}`, route: best };
-      say(options[0].withinTolerance ? '' : `Nothing here is exactly ${km(target)}. This is the closest.`);
+      searchFrom = result.next;
+      if (result.kind === 'none') {
+        if (before.length) say('No clearly different detours this time. Try again, or change the distance a little.');
+        else say('No route found here. Try another start or distance.', true);
+      } else {
+        options = [...before, ...result.options];
+        choose(result.options[0].route);
+        say(result.options[0].withinTolerance ? '' : `Nothing here is exactly ${km(target)}. This is the closest.`);
+      }
     }
-    if (current) fit(current.route.coords);
+    if (current && result.kind !== 'none') fit(current.route.coords);
   } catch (error) {
     if (mine === ticket) fail(error);
   } finally {
-    if (mine === ticket) { $<HTMLButtonElement>('generate').disabled = false; render(); }
+    if (mine === ticket) {
+      searching = false;
+      render();
+      if (current && !before.length) $('result').scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
   }
-});
+}
 
 // ---------- Drawing ----------
 
@@ -259,7 +411,7 @@ async function redraw(stops: Pt[], remember = true) {
   try {
     const route = await router()(drawn);
     if (mine !== ticket) return;
-    current = { name: 'My own route', route };
+    choose(route);
     say('');
     render();
   } catch (error) { if (mine === ticket) fail(error); }
@@ -269,6 +421,10 @@ map.on('click', (event) => {
   if (document.body.classList.contains('navigating')) return;
   const at: Pt = [event.lngLat.lng, event.lngLat.lat];
   if (mode === 'distance') {
+    const { x, y } = event.point;
+    const hit = options.length ? map.queryRenderedFeatures([[x - 8, y - 8], [x + 8, y + 8]], { layers: ['others'] })[0] : undefined;
+    const option = hit && others()[hit.properties.index as number];
+    if (option && !armed) { choose(option.route); render(); return; }
     if (armed) setPlace(armed, at);
     else if (!places.start) setPlace('start', at);
     else if (!places.finish && !current) setPlace('finish', at);
@@ -327,49 +483,88 @@ document.querySelectorAll<HTMLElement>('[data-mode]').forEach((b) => (b.onclick 
   changed();
   if (mode === 'draw' && drawn.length > 1) void redraw(drawn, false);
   if (mode === 'saved') renderSaved();
+  if (mode === 'distance') applyDefaultStart();
 }));
 
 // ---------- My routes ----------
 
 function open(saved: Pick<Saved, 'name' | 'route'>) {
   options = [];
-  current = saved;
+  current = { ...saved };
   render();
   fit(saved.route.coords);
 }
 
 function renderSaved() {
-  const list = loadRoutes();
-  if (!list.length) say('No saved routes yet. They are kept in this browser only.');
-  $('saved-list').replaceChildren(...list.map((saved) => {
+  const all = loadRoutes();
+  const show = $<HTMLSelectElement>('filter').value;
+  const order = $<HTMLSelectElement>('sort').value;
+  const list = all.filter((r) => show === 'all' || r.sport === show);
+  if (order !== 'new') list.sort((a, b) => (a.route.distance - b.route.distance) * (order === 'short' ? 1 : -1));
+  $('saved-tools').hidden = all.length < 2;
+  const items = list.map((saved) => {
     const li = document.createElement('li');
-    const main = document.createElement('button');
-    const remove = document.createElement('button');
-    main.textContent = `${saved.name} (${saved.sport}, ${km(saved.route.distance)})`;
-    main.onclick = () => { sport = saved.sport; say(''); open(saved); };
-    remove.textContent = 'Delete';
-    remove.setAttribute('aria-label', `Delete ${saved.name}`);
-    remove.onclick = () => {
-      if (!confirm(`Delete "${saved.name}"?`)) return;
-      storeRoutes(loadRoutes().filter((s) => s.id !== saved.id));
-      changed();
+    const date = new Date(saved.savedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    actions.append(
+      button('Rename', async () => {
+        const name = await askName('Rename route', saved.name);
+        if (!name) return;
+        storeRoutes(loadRoutes().map((r) => (r.id === saved.id ? { ...r, name } : r)));
+        if (current?.route === saved.route) { current.name = name; renderResult(); }
+        renderSaved();
+      }, `Rename ${saved.name}`),
+      button('Delete', () => {
+        if (!confirm(`Delete "${saved.name}"?`)) return;
+        storeRoutes(loadRoutes().filter((r) => r.id !== saved.id));
+        changed();
+        renderSaved();
+      }, `Delete ${saved.name}`),
+    );
+    li.append(card(saved.route, saved.name, `${saved.sport === 'run' ? 'Run' : 'Bike'}, ${km(saved.route.distance)}, ${climb(saved.route)}, ${date}`, false, () => {
+      sport = saved.sport;
+      say('');
+      open(saved);
+      document.querySelectorAll('#saved-list .card').forEach((c) => c.setAttribute('aria-pressed', String(li.contains(c))));
+      $('result').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }), actions);
+    return li;
+  });
+  if (!items.length) items.push(Object.assign(document.createElement('li'), { textContent: all.length ? 'No routes of this kind.' : 'No saved routes yet. Plan one and tap Save.' }));
+  $('saved-list').replaceChildren(...items);
+
+  const addresses = loadAddresses();
+  $('address-list').replaceChildren(...addresses.map((a) => {
+    const li = document.createElement('li');
+    const text = document.createElement('span');
+    text.append(Object.assign(document.createElement('strong'), { textContent: a.name }), Object.assign(document.createElement('small'), { textContent: a.full }));
+    const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: a.isStart });
+    box.onchange = () => { storeAddresses(loadAddresses().map((b) => ({ ...b, isStart: b.id === a.id && box.checked }))); renderSaved(); };
+    const label = document.createElement('label');
+    label.append(box, ' Always start here');
+    li.append(text, label, button('Delete', () => {
+      if (!confirm(`Delete "${a.name}"?`)) return;
+      storeAddresses(loadAddresses().filter((b) => b.id !== a.id));
       renderSaved();
-    };
-    li.append(main, remove);
+    }, `Delete ${a.name}`));
     return li;
   }));
 }
+$('filter').onchange = $('sort').onchange = renderSaved;
 
-$('save').onclick = () => {
+$('save').onclick = async () => {
   if (!current) return;
-  const name = prompt('Name this route', current.name)?.trim().slice(0, 120);
+  const mine = current;
+  const name = await askName('Save this route', mine.name);
   if (!name) return;
-  const saved: Saved = { id: crypto.randomUUID(), name, sport, route: current.route, savedAt: new Date().toISOString() };
+  const saved: Saved = { id: crypto.randomUUID(), name, sport, route: mine.route, savedAt: new Date().toISOString() };
   if (!storeRoutes([saved, ...loadRoutes()])) return say('This browser has no room to save the route. Download the GPX file instead.', true);
-  current.name = name;
+  keepData();
+  mine.name = name;
   render();
   if (mode === 'saved') renderSaved();
-  say('Saved in this browser.');
+  say('Saved. You can find it under Saved.');
 };
 
 $<HTMLInputElement>('import').onchange = async (event) => {
@@ -436,6 +631,7 @@ $('navigate').onclick = () => {
 };
 
 $<HTMLInputElement>('km').value = String(PRESETS[sport][1]);
+for (const a of loadAddresses()) remember(a.at, a.name);
 render();
 
 const active = getActive();
@@ -445,4 +641,4 @@ if (active) {
   open(active);
   renderSaved();
   say('Your route is still here. Start navigation to carry on where you are.');
-}
+} else applyDefaultStart();

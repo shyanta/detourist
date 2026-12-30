@@ -15,7 +15,7 @@ export const map = new maplibregl.Map({
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), 'top-right');
 
-const line = (coords: Pt[]) => ({ type: 'Feature' as const, properties: {}, geometry: { type: 'LineString' as const, coordinates: coords } });
+const line = (coords: Pt[], index = 0) => ({ type: 'Feature' as const, properties: { index }, geometry: { type: 'LineString' as const, coordinates: coords } });
 const many = (lines: Pt[][]) => ({ type: 'FeatureCollection' as const, features: lines.filter((l) => l.length > 1).map(line) });
 
 export const ready = new Promise<void>((resolve) => {

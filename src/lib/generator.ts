@@ -3,16 +3,19 @@ import type { Pt, Route, RouteFn } from './types.ts';
 
 export interface Option { route: Route; repeated: number; withinTolerance: boolean }
 export type Result =
-  | { kind: 'ok'; options: Option[] }
+  | { kind: 'ok'; options: Option[]; next: number }
   | { kind: 'too_short'; shortest: Route }
-  | { kind: 'none' };
+  | { kind: 'none'; next: number };
 
 export interface Request {
   start: Pt;
   /** Leave out for a loop. */
   finish?: Pt;
   target: number;
-  seed?: number;
+  /** Where to continue, from the `next` of an earlier result. Leave out for a new search. */
+  from?: number;
+  /** Routes the user already has. Look-alikes of these are left out. */
+  known?: Route[];
   onProgress?: (found: number) => void;
 }
 
@@ -29,9 +32,9 @@ const CELL = 20;
  * Different finish: two points on an ellipse with start and finish as its foci,
  * because every point on it gives the same start-to-point-to-finish distance.
  */
-export function placeStops(start: Pt, finish: Pt | undefined, length: number, variant: number, seed: number): Pt[] {
+export function placeStops(start: Pt, finish: Pt | undefined, length: number, variant: number): Pt[] {
   if (!finish) {
-    const heading = (seed * 47 + variant * 137.5) % 360;
+    const heading = (variant * 137.5) % 360;
     const radius = length / (2 * Math.PI);
     const centre = destination(start, heading, radius);
     return [90, 180, 270].map((turn) => destination(centre, heading + 180 + turn, radius));
@@ -42,8 +45,10 @@ export function placeStops(start: Pt, finish: Pt | undefined, length: number, va
   const a = Math.max(length, gap * 1.02) / 2;
   const b = Math.sqrt(a * a - (gap / 2) ** 2);
   const side = variant % 2 ? 1 : -1;
-  const skew = [0, -25, 25, -45, 45][Math.floor(variant / 2) % 5] + ((seed * 13) % 21) - (seed ? 10 : 0);
-  return [120, 60].map((angle) => {
+  const skew = [0, -25, 25, -45, 45][Math.floor(variant / 2) % 5];
+  // Every ten variants the shape changes too, so a longer search keeps finding new roads.
+  const shape = [[120, 60], [90], [150, 80], [100, 30], [135, 90, 45]][Math.floor(variant / 10) % 5];
+  return shape.map((angle) => {
     const t = ((angle + skew) * Math.PI) / 180;
     const along = a * Math.cos(t);
     const across = side * b * Math.sin(t);
@@ -84,10 +89,11 @@ export function sharedShare(a: Route, b: Route): number {
 }
 
 export async function generate(req: Request, route: RouteFn): Promise<Result> {
-  const { start, finish, target, seed = 0 } = req;
+  const { start, finish, target, from = 0, known = [] } = req;
   const slack = tolerance(target);
   const found: Option[] = [];
   let calls = 0;
+  let variant = from;
 
   const consider = (r: Route) => {
     const option = { route: r, repeated: repeatedShare(r), withinTolerance: Math.abs(r.distance - target) <= slack };
@@ -95,14 +101,14 @@ export async function generate(req: Request, route: RouteFn): Promise<Result> {
     return option;
   };
 
-  if (finish) {
+  if (finish && from === 0) {
     const direct = await route([start, finish]);
     calls++;
     if (direct.distance > target + slack) return { kind: 'too_short', shortest: direct };
     if (direct.distance >= target - slack) consider(direct);
   }
 
-  for (let variant = 0; variant < 10 && calls < MAX_CALLS; variant++) {
+  for (; variant < from + 10 && calls < MAX_CALLS; variant++) {
     let length = target / 1.3;
     let low: [number, number] | undefined;
     let high: [number, number] | undefined;
@@ -111,7 +117,7 @@ export async function generate(req: Request, route: RouteFn): Promise<Result> {
       calls++;
       let r: Route;
       try {
-        r = await route([start, ...placeStops(start, finish, length, variant, seed), finish ?? start], { noUTurns: true });
+        r = await route([start, ...placeStops(start, finish, length, variant), finish ?? start], { noUTurns: true });
       } catch (error) {
         const code = (error as { code?: string }).code;
         if (code !== 'no_route') throw error;
@@ -126,24 +132,25 @@ export async function generate(req: Request, route: RouteFn): Promise<Result> {
         : length * (target / r.distance);
     }
     if (best) consider(best);
-    const chosen = pick(found);
+    const chosen = pick(found, known);
     req.onProgress?.(chosen.length);
-    if (chosen.length === 3 && chosen.every((o) => o.withinTolerance && o.repeated < 0.15)) break;
+    if (chosen.length === 3 && chosen.every((o) => o.withinTolerance && o.repeated < 0.15)) { variant++; break; }
   }
 
-  const options = pick(found);
-  if (!options.length) return { kind: 'none' };
-  // Only offer misses when nothing hits the distance.
+  const options = pick(found, known);
+  if (!options.length) return { kind: 'none', next: variant };
+  // Only offer a miss when nothing hits the distance.
   const hits = options.filter((o) => o.withinTolerance);
-  return { kind: 'ok', options: hits.length ? hits : options.slice(0, 1) };
+  if (!hits.length && known.length) return { kind: 'none', next: variant };
+  return { kind: 'ok', options: hits.length ? hits : options.slice(0, 1), next: variant };
 }
 
-/** Best three that are clearly different from each other. */
-function pick(found: Option[]): Option[] {
+/** Best three that are clearly different from each other and from what the user already has. */
+function pick(found: Option[], known: Route[]): Option[] {
   const penalty = (o: Option) => (o.withinTolerance ? 0 : 1) + o.repeated;
   const chosen: Option[] = [];
   for (const option of [...found].sort((a, b) => penalty(a) - penalty(b))) {
-    if (chosen.length < 3 && chosen.every((c) => sharedShare(option.route, c.route) < 0.6)) chosen.push(option);
+    if (chosen.length < 3 && [...known, ...chosen.map((c) => c.route)].every((r) => sharedShare(option.route, r) < 0.6)) chosen.push(option);
   }
   return chosen;
 }

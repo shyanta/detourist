@@ -20,16 +20,17 @@ Add `?simulate` to the address to try navigation from your desk, including going
 | Command | Does |
 |---|---|
 | `pnpm test` | Unit tests, no network |
+| `pnpm try:more` | Asks for more routes three times on real roads |
 | `pnpm try:generator` | Real routes in four places (`--all` for eight) |
 | `pnpm build` | Type check and production build in `dist`, which is published from the `gh-pages` branch |
 
 ## What it does
 
-- **By distance:** loops or start-to-finish, up to three options within 5% (or 300 m)
+- **By distance:** loops or start-to-finish, three options within 5% (or 300 m), and three more as often as you like
 - **Draw it:** tap, drag, insert, remove, undo
 - **Navigate:** turn instructions, distance left, off-route alert
 - **Import and export:** GPX in and out, Google Maps links, steps for Strava
-- **My routes:** saved in this browser
+- **Saved:** routes and addresses, kept in this browser (localStorage). One address can be your default start.
 
 ## How it works
 
@@ -42,7 +43,7 @@ Add `?simulate` to the address to try navigation from your desk, including going
 There is no server of our own. The generator is in `src/lib/generator.ts`: it places stops on a circle (loop) or
 an ellipse (different finish), routes through them, and resizes the shape until the distance fits.
 
-**Privacy:** route points and searches go to the services above. Your live location during navigation stays on
+**Privacy:** route points and searches go to the services above, including your location if you choose it as the start. Your live location during navigation stays on
 your device. Google receives route points only when you open a Google Maps link.
 
 ## Shortcuts to fix before other people use it

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ascent, bearing, cumulative, decodePolyline, destination, distance, resample } from '../src/lib/geo.ts';
-import { generate, placeStops, repeatedShare, tolerance } from '../src/lib/generator.ts';
+import { generate, placeStops, repeatedShare, sharedShare, tolerance } from '../src/lib/generator.ts';
 import { directionsUrl, fillStops, matchShare, toGoogle } from '../src/lib/google.ts';
 import { toGpx } from '../src/lib/gpx.ts';
+import { fullAddress, routeName, shortAddress } from '../src/lib/names.ts';
 import { Navigator } from '../src/lib/navigation.ts';
 import { chunk, join, requestBody } from '../src/lib/routing.ts';
 import type { Pt, Route } from '../src/lib/types.ts';
@@ -38,7 +39,7 @@ test('ascent ignores sensor wobble', () => {
 });
 
 test('ellipse stops give the requested straight-line length', () => {
-  const [a, b] = placeStops(utrecht, amersfoort, 30000, 0, 0);
+  const [a, b] = placeStops(utrecht, amersfoort, 30000, 0);
   for (const p of [a, b]) assert.ok(Math.abs(distance(utrecht, p) + distance(p, amersfoort) - 30000) < 150);
 });
 
@@ -143,4 +144,33 @@ test('spare Google stops fill the gaps in route order', () => {
   assert.equal(stops.length, 5);
   const far = stops.map((p) => distance(utrecht, p));
   assert.deepEqual(far, [...far].sort((a, b) => a - b));
+});
+
+for (const [name, finish, target] of [['start to finish', amersfoort, 40000], ['loop', undefined, 10000]] as const) {
+  test(`asking for more gives new routes: ${name}`, async () => {
+    const all: Route[] = [];
+    let from = 0;
+    for (let round = 0; round < 2; round++) {
+      const result = await generate({ start: utrecht, finish, target, from, known: [...all] }, fake);
+      assert.equal(result.kind, 'ok', `round ${round}`);
+      if (result.kind !== 'ok') return;
+      assert.ok(result.next > from);
+      from = result.next;
+      for (const { route } of result.options) {
+        assert.ok(all.every((r) => sharedShare(route, r) < 0.6));
+        all.push(route);
+      }
+    }
+    assert.ok(all.length > 3);
+  });
+}
+
+test('route names use the addresses and the length', () => {
+  assert.equal(routeName('Home', 'Work', 12345), 'Home to Work, 12.3 km');
+  assert.equal(routeName('Vondelpark', null, 4960), 'Vondelpark loop, 5.0 km');
+  const house = { street: 'Van Sijpesteijnkade', housenumber: '601', city: 'Utrecht' };
+  assert.equal(shortAddress(house), 'Van Sijpesteijnkade 601, Utrecht');
+  assert.equal(shortAddress({ ...house, name: 'Utrecht Centraal' }), 'Utrecht Centraal');
+  assert.equal(fullAddress({ name: 'Utrecht', city: 'Utrecht', country: 'Nederland' }), 'Utrecht, Nederland');
+  assert.equal(shortAddress({}), 'Unnamed place');
 });

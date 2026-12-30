@@ -1,4 +1,4 @@
-import type { Route, Sport } from './lib/types.ts';
+import type { Pt, Route, Sport } from './lib/types.ts';
 
 export interface Saved { id: string; name: string; sport: Sport; route: Route; savedAt: string }
 const KEY = 'detourist.routes.v1';
@@ -31,3 +31,20 @@ export function getActive(): Active | null {
     return active?.route?.coords?.length > 1 ? active : null;
   } catch { return null; }
 }
+
+export interface Address { id: string; name: string; full: string; at: Pt; isStart: boolean }
+const ADDRESSES = 'detourist.addresses.v1';
+
+export function loadAddresses(): Address[] {
+  try {
+    const list = JSON.parse(localStorage.getItem(ADDRESSES) ?? '[]');
+    return Array.isArray(list) ? list : [];
+  } catch { return []; }
+}
+
+export function storeAddresses(list: Address[]): boolean {
+  try { localStorage.setItem(ADDRESSES, JSON.stringify(list)); return true; } catch { return false; }
+}
+
+/** Asks the browser not to clear our data when it runs low on space. */
+export const keepData = () => { void navigator.storage?.persist?.().catch(() => {}); };
