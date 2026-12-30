@@ -21,13 +21,15 @@ Add `?simulate` to the address to try navigation from your desk, including going
 |---|---|
 | `pnpm test` | Unit tests, no network |
 | `pnpm try:more` | Asks for more routes three times on real roads |
+| `node test/live-shapes.ts out.svg heart:8` | Draws shapes on real streets to look at |
 | `pnpm try:generator` | Real routes in four places (`--all` for eight) |
 | `pnpm build` | Type check and production build in `dist`, which is published from the `gh-pages` branch |
 
 ## What it does
 
-- **By distance:** loops or start-to-finish, three options within 5% (or 300 m), and three more as often as you like
-- **Draw it:** tap, drag, insert, remove, undo
+- **Distance:** loops or start-to-finish, three options within 5% (or 300 m), and three more as often as you like
+- **Shape:** a heart, star, cat, eggplant and more, or a short text, laid over real streets, within about 10% of the distance
+- **Draw:** tap, drag, insert, remove, undo
 - **Navigate:** turn instructions, distance left, off-route alert
 - **Import and export:** GPX in and out, Google Maps links, steps for Strava
 - **Saved:** routes and addresses, kept in this browser (localStorage). One address can be your default start.

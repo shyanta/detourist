@@ -1,5 +1,5 @@
 import { cumulative, decodePolyline } from './geo.ts';
-import type { Preferences, Pt, Route, Sport } from './types.ts';
+import type { Preferences, Pt, Route, RouteOptions, Sport } from './types.ts';
 
 /** Public, worldwide demo server run by FOSSGIS. Fair use: one request at a time. */
 const ENDPOINT = 'https://valhalla1.openstreetmap.de/route';
@@ -9,6 +9,10 @@ export class RoutingError extends Error {
   constructor(code: RoutingError['code'], message: string) { super(message); this.code = code; }
 }
 
+const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+/** The server allows about one request per second. */
+const PACE = 1000;
+let lastStart = 0;
 let queue: Promise<unknown> = Promise.resolve();
 
 /** Runs requests one after another, so the shared server never gets a burst from us. */
@@ -18,12 +22,13 @@ function enqueue<T>(job: () => Promise<T>): Promise<T> {
   return run;
 }
 
-export function requestBody(stops: Pt[], sport: Sport, prefs: Preferences, noUTurns = false) {
+export function requestBody(stops: Pt[], sport: Sport, prefs: Preferences, { noUTurns, radius, legs }: RouteOptions = {}, last = true) {
   const hills = prefs.avoidHills ? 0 : 0.5;
   return {
     locations: stops.map(([lon, lat], i) => ({
       lon, lat,
-      type: i === 0 || i === stops.length - 1 ? 'break' : noUTurns ? 'through' : 'via',
+      type: legs || i === 0 || i === stops.length - 1 ? 'break' : noUTurns ? 'through' : 'via',
+      ...(radius && i > 0 && !(last && i === stops.length - 1) ? { radius } : {}),
     })),
     costing: sport === 'bike' ? 'bicycle' : 'pedestrian',
     costing_options: sport === 'bike'
@@ -53,28 +58,50 @@ export function join(parts: Route[], stops: Pt[]): Route {
     for (const c of part.coords) all.coords.push(c);
     all.elevation.push(...part.elevation);
     all.distance += part.distance;
+    if (part.legs) (all.legs ??= []).push(...part.legs);
   });
   return all;
 }
 
-export async function fetchRoute(stops: Pt[], sport: Sport, prefs: Preferences, noUTurns = false): Promise<Route> {
+export async function fetchRoute(stops: Pt[], sport: Sport, prefs: Preferences, opts: RouteOptions = {}): Promise<Route> {
   const parts: Route[] = [];
-  for (const group of chunk(stops)) parts.push(await fetchPart(group, sport, prefs, noUTurns));
+  const groups = chunk(stops);
+  for (const [i, group] of groups.entries()) {
+    // With a radius a part may end on a road nearby, so the next part has to start exactly there.
+    const from = opts.radius && i ? [parts[i - 1].coords[parts[i - 1].coords.length - 1], ...group.slice(1)] : group;
+    parts.push(await fetchPart(from, sport, prefs, opts, i === groups.length - 1));
+  }
   return parts.length === 1 ? parts[0] : join(parts, stops);
 }
 
-function fetchPart(stops: Pt[], sport: Sport, prefs: Preferences, noUTurns: boolean): Promise<Route> {
+async function send(body: string): Promise<Response> {
+  await wait(Math.max(0, lastStart + PACE - Date.now()));
+  lastStart = Date.now();
+  try {
+    return await fetch(ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Client-Id': 'detourist-poc' },
+      body,
+      signal: AbortSignal.timeout(20000),
+    });
+  } catch {
+    throw new RoutingError('offline', 'The routing service did not answer. Check your connection and try again.');
+  }
+}
+
+function fetchPart(stops: Pt[], sport: Sport, prefs: Preferences, opts: RouteOptions, last: boolean): Promise<Route> {
   return enqueue(async () => {
-    let res: Response;
-    try {
-      res = await fetch(ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Client-Id': 'detourist-poc' },
-        body: JSON.stringify(requestBody(stops, sport, prefs, noUTurns)),
-        signal: AbortSignal.timeout(20000),
-      });
-    } catch {
-      throw new RoutingError('offline', 'The routing service did not answer. Check your connection and try again.');
+    const body = JSON.stringify(requestBody(stops, sport, prefs, opts, last));
+    let res = await send(body);
+    // Refused for being too quick, perhaps because of someone else on the same connection.
+    for (const pause of [2500, 6000]) {
+      if (![429, 502, 503, 504].includes(res.status)) break;
+      await wait(pause);
+      res = await send(body);
+    }
+    if (res.status === 500) {
+      // The server trips over some in-between points (its error 499). Separate legs avoid that.
+      res = await send(JSON.stringify(requestBody(stops, sport, prefs, { ...opts, legs: true }, last)));
     }
     if (res.status === 429 || res.status >= 500) throw new RoutingError('busy', 'The routing service is busy. Wait a moment and try again.');
     const data = await res.json().catch(() => null);
@@ -82,16 +109,20 @@ function fetchPart(stops: Pt[], sport: Sport, prefs: Preferences, noUTurns: bool
       if (data?.error_code === 154) throw new RoutingError('too_far', 'These points are too far apart to route.');
       throw new RoutingError('no_route', 'No route found between these points. Try moving one closer to a road or path.');
     }
-    return parseTrip(data.trip, stops);
+    const route = parseTrip(data.trip, stops);
+    if (opts.legs) route.legs = data.trip.legs.map((leg: { shape: string }) => decodePolyline(leg.shape));
+    return route;
   });
 }
 
 export function parseTrip(trip: any, stops: Pt[]): Route {
   const route: Route = { coords: [], stops, distance: 0, elevation: [], maneuvers: [] };
-  for (const leg of trip.legs) {
+  for (const [i, leg] of trip.legs.entries()) {
     const coords = decodePolyline(leg.shape);
     const cum = cumulative(coords);
-    for (const m of leg.maneuvers) route.maneuvers.push({ text: m.instruction, at: route.distance + cum[m.begin_shape_index] });
+    // Only the last leg really arrives.
+    const maneuvers = i < trip.legs.length - 1 ? leg.maneuvers.slice(0, -1) : leg.maneuvers;
+    for (const m of maneuvers) route.maneuvers.push({ text: m.instruction, at: route.distance + cum[m.begin_shape_index] });
     route.coords.push(...(route.coords.length ? coords.slice(1) : coords));
     route.elevation.push(...(leg.elevation ?? []));
     route.distance += cum[cum.length - 1];

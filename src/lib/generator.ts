@@ -1,7 +1,13 @@
 import { bearing, destination, distance, resample } from './geo.ts';
 import type { Pt, Route, RouteFn } from './types.ts';
 
-export interface Option { route: Route; repeated: number; withinTolerance: boolean }
+export interface Option {
+  route: Route;
+  repeated: number;
+  withinTolerance: boolean;
+  /** Only for routes in a shape or text. */
+  shape?: { label: string; text: boolean; likeness: number };
+}
 export type Result =
   | { kind: 'ok'; options: Option[]; next: number }
   | { kind: 'too_short'; shortest: Route }
@@ -120,6 +126,8 @@ export async function generate(req: Request, route: RouteFn): Promise<Result> {
         r = await route([start, ...placeStops(start, finish, length, variant), finish ?? start], { noUTurns: true });
       } catch (error) {
         const code = (error as { code?: string }).code;
+        // A busy server ends the search, but what was found so far still counts.
+        if (code === 'busy' && found.length) { calls = MAX_CALLS; break; }
         if (code !== 'no_route') throw error;
         length *= 0.85;
         continue;

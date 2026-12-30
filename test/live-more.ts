@@ -7,7 +7,7 @@ const [start, finish]: Pt[] = [[5.1101, 52.0894], [5.3745, 52.1537]];
 const all: Route[] = [];
 let from = 0;
 for (let round = 1; round <= 3; round++) {
-  const res = await generate({ start, finish, target: 40000, from, known: [...all] }, (s, o) => fetchRoute(s, 'bike', { avoidHills: false, avoidUnpaved: false }, o?.noUTurns));
+  const res = await generate({ start, finish, target: 40000, from, known: [...all] }, (s, o) => fetchRoute(s, 'bike', { avoidHills: false, avoidUnpaved: false }, o));
   if (res.kind !== 'ok') { console.log(`round ${round}: ${res.kind}`); if (res.kind === 'none') from = res.next; continue; }
   for (const { route } of res.options) {
     const overlap = Math.max(0, ...all.map((r) => sharedShare(route, r)));

@@ -16,6 +16,8 @@ export interface Route {
   /** Evenly spaced heights in metres. Empty when unknown. */
   elevation: number[];
   maneuvers: Maneuver[];
+  /** The line between each pair of stops. Only when asked for. */
+  legs?: Pt[][];
 }
 
 export interface Preferences {
@@ -23,4 +25,12 @@ export interface Preferences {
   avoidUnpaved: boolean;
 }
 
-export type RouteFn = (stops: Pt[], opts?: { noUTurns?: boolean }) => Promise<Route>;
+export interface RouteOptions {
+  noUTurns?: boolean;
+  /** Lets the router use any road within this many metres of the stops in between. */
+  radius?: number;
+  /** Also return every stretch between two stops separately. */
+  legs?: boolean;
+}
+
+export type RouteFn = (stops: Pt[], opts?: RouteOptions) => Promise<Route>;

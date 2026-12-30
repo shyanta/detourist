@@ -4,9 +4,11 @@ import { ascent, bearing, cumulative, decodePolyline, destination, distance, res
 import { generate, placeStops, repeatedShare, sharedShare, tolerance } from '../src/lib/generator.ts';
 import { directionsUrl, fillStops, matchShare, toGoogle } from '../src/lib/google.ts';
 import { toGpx } from '../src/lib/gpx.ts';
+import { cleanText, LETTERS, textOutline } from '../src/lib/letters.ts';
 import { fullAddress, routeName, shortAddress } from '../src/lib/names.ts';
 import { Navigator } from '../src/lib/navigation.ts';
-import { chunk, join, requestBody } from '../src/lib/routing.ts';
+import { chunk, fetchRoute, join, requestBody } from '../src/lib/routing.ts';
+import { generateShape, likeness, placeShape, SHAPES, drawingDetail, shapeDesign, shapeStops, shapeTolerance, textDesign, trimDetours, type ShapeId } from '../src/lib/shapes.ts';
 import type { Pt, Route } from '../src/lib/types.ts';
 
 const utrecht: Pt = [5.1101, 52.0894];
@@ -173,4 +175,90 @@ test('route names use the addresses and the length', () => {
   assert.equal(shortAddress({ ...house, name: 'Utrecht Centraal' }), 'Utrecht Centraal');
   assert.equal(fullAddress({ name: 'Utrecht', city: 'Utrecht', country: 'Nederland' }), 'Utrecht, Nederland');
   assert.equal(shortAddress({}), 'Unnamed place');
+});
+
+for (const id of Object.keys(SHAPES) as ShapeId[]) {
+  test(`shape ${id}: closed, the right size, and found by the generator`, async () => {
+    for (const offset of [0, 0.3, 0.77]) {
+      const outline = placeShape(SHAPES[id].outline, utrecht, 10000, offset);
+      assert.ok(distance(outline[0], utrecht) < 1 && distance(outline.at(-1)!, utrecht) < 1);
+      assert.ok(Math.abs(cumulative(outline).at(-1)! - 10000) < 60);
+      const stops = shapeStops(outline, 10000 / drawingDetail(shapeDesign(id)));
+      assert.ok(likeness(stops, outline) > 0.85, `stops keep the shape at ${offset}`);
+    }
+    const result = await generateShape({ design: shapeDesign(id), start: utrecht, target: 12000 }, fakeTrue);
+    assert.ok(result && result.withinTolerance && result.likeness > 0.75);
+    assert.ok(Math.abs(result.route.distance - 12000) <= shapeTolerance(12000));
+  });
+}
+/** Straight lines without the extra length, since shapes measure the drawn line itself. */
+const fakeTrue = async (stops: Pt[]): Promise<Route> => ({ ...line(stops), legs: stops.slice(1).map((p, i) => [stops[i], p]) });
+
+test('small detours are cut, the main loop is not', () => {
+  const at = (h: number, d: number) => destination(utrecht, h, d);
+  const spike = [utrecht, at(0, 500), at(0, 700), at(0, 500), at(45, 900), utrecht];
+  assert.deepEqual(trimDetours(spike, 600), [utrecht, at(0, 500), at(45, 900), utrecht]);
+});
+
+test('with a radius, parts connect where the last one ended', () => {
+  const body = requestBody([utrecht, amersfoort, utrecht], 'run', { avoidHills: false, avoidUnpaved: false }, { radius: 80 }) as any;
+  assert.deepEqual(body.locations.map((l: any) => l.radius), [undefined, 80, undefined]);
+});
+
+test('a refused request is tried again', async (t) => {
+  let calls = 0;
+  const trip = { legs: [{ shape: '_p~iF~ps|U_ulLnnqC', maneuvers: [], elevation: [] }] };
+  t.mock.method(globalThis, 'fetch', async () => (++calls === 1 ? new Response('slow down', { status: 429 }) : Response.json({ trip })));
+  const route = await fetchRoute([utrecht, amersfoort], 'run', { avoidHills: false, avoidUnpaved: false });
+  assert.equal(calls, 2);
+  assert.equal(route.coords.length, 2);
+});
+
+test('the server bug with in-between points is worked around with separate legs', async (t) => {
+  const types: string[][] = [];
+  const leg = { shape: '_p~iF~ps|U_ulLnnqC', maneuvers: [{ instruction: 'go', begin_shape_index: 0 }, { instruction: 'arrived', begin_shape_index: 1 }] };
+  t.mock.method(globalThis, 'fetch', async (_: string, init: RequestInit) => {
+    types.push(JSON.parse(String(init.body)).locations.map((l: { type: string }) => l.type));
+    return types.length === 1 ? Response.json({ error_code: 499 }, { status: 500 }) : Response.json({ trip: { legs: [leg, leg] } });
+  });
+  const route = await fetchRoute([utrecht, amersfoort, utrecht], 'run', { avoidHills: false, avoidUnpaved: false });
+  assert.deepEqual(types, [['break', 'via', 'break'], ['break', 'break', 'break']]);
+  assert.deepEqual(route.maneuvers.map((m) => m.text), ['go', 'go', 'arrived']);
+});
+
+test('a server hiccup halfway keeps what was found', async () => {
+  const breaksAfter = (n: number, router: typeof fake) => {
+    let calls = 0;
+    return async (stops: Pt[]) => { if (++calls > n) throw Object.assign(new Error('x'), { code: 'busy' }); return router(stops); };
+  };
+  const detours = await generate({ start: utrecht, target: 10000 }, breaksAfter(4, fake));
+  assert.ok(detours.kind === 'ok' && detours.options.length >= 1);
+  const star = await generateShape({ design: shapeDesign('star'), start: utrecht, target: 10000 }, breaksAfter(2, fakeTrue));
+  assert.ok(star && star.likeness > 0.75);
+  await assert.rejects(generateShape({ design: shapeDesign('star'), start: utrecht, target: 10000 }, breaksAfter(0, fakeTrue)));
+});
+
+test('letters start and end at the same foot, so text is one line', () => {
+  assert.equal(Object.keys(LETTERS).length, 36);
+  for (const [char, path] of Object.entries(LETTERS)) {
+    const points = path.split(' ');
+    assert.equal(points[0], points.at(-1), char);
+    assert.equal(points[0][1], '0', char);
+    assert.ok(points.every((p) => /^[0-4]{2}$/.test(p)), char);
+  }
+  const outline = textOutline('Go 10');
+  assert.deepEqual(outline[0], outline.at(-1));
+});
+
+test('text is cleaned before drawing', () => {
+  assert.equal(cleanText(' Caf\u00e9 <b>! '), 'CAFE B');
+  assert.equal(cleanText('abcdefghijk').length, 8);
+  assert.equal(textDesign('!?'), null);
+});
+
+test('text route keeps its strokes', async () => {
+  const design = textDesign('EF')!;
+  const result = await generateShape({ design, start: utrecht, target: 15000 }, fakeTrue);
+  assert.ok(result && result.withinTolerance, `${result?.route.distance} m, ${result?.likeness}`);
+  assert.ok(result.likeness > 0.8, `likeness ${result.likeness}`);
 });

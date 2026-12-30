@@ -1,11 +1,12 @@
 import './style.css';
 import type { Marker } from 'maplibre-gl';
 import { ascent, cumulative, distance, nearestOnLine } from './lib/geo.ts';
-import { generate, type Option } from './lib/generator.ts';
+import { generate, repeatedShare, type Option } from './lib/generator.ts';
 import { toGoogle } from './lib/google.ts';
 import { fromGpx, toGpx } from './lib/gpx.ts';
 import { routeName } from './lib/names.ts';
 import { fetchRoute } from './lib/routing.ts';
+import { generateShape, SHAPES, shapeDesign, textDesign, type ShapeId } from './lib/shapes.ts';
 import type { Preferences, Pt, Route, RouteFn, Sport } from './lib/types.ts';
 import { fit, map, pin, show } from './map.ts';
 import { startNavigation } from './nav.ts';
@@ -14,12 +15,17 @@ import { getActive, keepData, loadAddresses, loadRoutes, setActive, storeAddress
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const km = (m: number, digits = 1) => `${(m / 1000).toFixed(digits)} km`;
-type Mode = 'distance' | 'draw' | 'saved';
+type Mode = 'distance' | 'shape' | 'draw' | 'saved';
 type PlaceKey = 'start' | 'finish';
 
 const PRESETS: Record<Sport, number[]> = { run: [5, 10, 21.1], bike: [20, 40, 80] };
 let sport: Sport = 'run';
 let mode: Mode = 'distance';
+let shape: ShapeId | 'text' = 'heart';
+/** Null while there is no text yet. */
+const design = () => (shape === 'text' ? textDesign($<HTMLInputElement>('text').value) : shapeDesign(shape));
+/** Both modes that search for routes from a form. */
+const finding = () => mode === 'distance' || mode === 'shape';
 const places: Partial<Record<PlaceKey, Pt>> = {};
 let armed: PlaceKey | null = null;
 let drawn: Pt[] = [];
@@ -39,7 +45,7 @@ const prefs = (): Preferences => ({
 });
 const router = (): RouteFn => {
   const [s, p] = [sport, prefs()];
-  return (stops, o) => fetchRoute(stops, s, p, o?.noUTurns);
+  return (stops, o) => fetchRoute(stops, s, p, o);
 };
 
 function say(text: string, error = false) {
@@ -55,7 +61,7 @@ function button(text: string, onclick: () => void, label = text) {
 }
 
 /** Small drawing of the route's shape, so routes can be told apart at a glance. */
-function thumbnail({ coords }: Route) {
+function thumbnail({ coords }: Pick<Route, 'coords'>, start = true) {
   const NS = 'http://www.w3.org/2000/svg';
   const step = Math.max(1, Math.ceil(coords.length / 120));
   const pts = coords.filter((_, i) => i % step === 0 || i === coords.length - 1);
@@ -79,7 +85,7 @@ function thumbnail({ coords }: Route) {
   dot.setAttribute('cx', at[0][0]);
   dot.setAttribute('cy', at[0][1]);
   dot.setAttribute('r', '4');
-  svg.append(dot);
+  if (start) svg.append(dot);
   return svg;
 }
 
@@ -106,13 +112,13 @@ function askName(title: string, value: string): Promise<string | null> {
 }
 
 /** Shows a route, and names it after its start, finish and length. */
-function choose(route: Route) {
+function choose(route: Route, shaped = options.find((o) => o.route === route)?.shape) {
   const mine = { name: `Route, ${km(route.distance)}`, route };
   current = mine;
   const [a, b] = [route.stops[0], route.stops[route.stops.length - 1]];
   const loop = distance(a, b) < 100;
   void Promise.all([addressOf(a), loop ? null : addressOf(b)]).then(([start, finish]) => {
-    mine.name = routeName(start, finish, route.distance);
+    mine.name = shaped ? `${shaped.label} from ${start}, ${km(route.distance)}` : routeName(start, finish, route.distance);
     if (current === mine) $('route-name').textContent = mine.name;
   });
 }
@@ -124,7 +130,28 @@ const fail = (error: unknown) => say(error instanceof Error ? error.message : 'S
 function render() {
   document.querySelectorAll<HTMLElement>('[data-sport]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.sport === sport)));
   document.querySelectorAll<HTMLElement>('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
-  $('distance-form').hidden = mode !== 'distance';
+  $('distance-form').hidden = !finding();
+  $('finish-row').hidden = mode === 'shape';
+  $('shapes').hidden = $('shape-hint').hidden = mode !== 'shape';
+  $('text-row').hidden = !(mode === 'shape' && shape === 'text');
+  const drawing = design();
+  $('shape-hint').textContent = !drawing
+    ? 'Letters and digits work. Short words are the easiest to read.'
+    : shape === 'text'
+      ? `${drawing.named} needs at least ${drawing.minKm} km. The letters stand on a line, and longer is easier to read.`
+      : `${drawing.named[0].toUpperCase()}${drawing.named.slice(1)} needs at least ${drawing.minKm} km, and works best where there are many streets.`;
+  $('shapes').replaceChildren(...([...Object.keys(SHAPES), 'text'] as (ShapeId | 'text')[]).map((id) => {
+    const { label, outline } = id === 'text' ? { label: 'Text', outline: textDesign('ABC')!.outline } : SHAPES[id];
+    const b = button('', () => {
+      shape = id;
+      suggestLength();
+      changed();
+      if (id === 'text') $('text').focus();
+    }, label);
+    b.append(thumbnail({ coords: outline }, false), label);
+    b.setAttribute('aria-pressed', String(id === shape));
+    return b;
+  }));
   $('draw-tools').hidden = mode !== 'draw';
   $('saved').hidden = mode !== 'saved';
   $('unpaved-label').hidden = sport !== 'bike';
@@ -134,7 +161,8 @@ function render() {
   $('generate').hidden = options.length > 0;
   $<HTMLButtonElement>('generate').disabled = searching;
   $<HTMLButtonElement>('more').disabled = searching;
-  $('more').textContent = searching ? 'Looking...' : 'Find 3 more';
+  $('generate').textContent = mode === 'shape' ? (drawing ? `Find ${drawing.named}` : 'Find the text') : 'Find a detour';
+  $('more').textContent = searching ? 'Looking...' : mode === 'shape' ? 'Try another position' : 'Find 3 more';
   $('presets').replaceChildren(...PRESETS[sport].map((n) => {
     const b = document.createElement('button');
     b.type = 'button';
@@ -158,8 +186,8 @@ function renderPins() {
         tap: () => redraw(drawn.filter((_, j) => j !== i)),
       }));
     });
-  } else if (mode === 'distance') {
-    for (const key of ['start', 'finish'] as const) {
+  } else if (finding()) {
+    for (const key of mode === 'shape' ? ['start'] as const : ['start', 'finish'] as const) {
       const at = places[key];
       if (at) markers.push(pin(at, key, key === 'start' ? 'Start' : 'Finish', { drag: (to) => setPlace(key, to) }));
     }
@@ -179,10 +207,16 @@ function renderResult() {
   if (!current) return;
   const { route, name } = current;
   $('found').hidden = !options.length;
-  $('options-title').textContent = `${options.length} ${options.length === 1 ? 'detour' : 'detours'} found`;
+  const made = options[0]?.shape;
+  const noun = !made ? 'detour' : made.text ? 'route' : made.label.toLowerCase();
+  $('options-title').textContent = `${options.length} ${options.length === 1 || noun === 'fish' ? noun : `${noun}s`} found`;
   $('options').replaceChildren(...options.map((o) => card(
     o.route, km(o.route.distance),
-    `${climb(o.route)}, ${o.repeated < 0.01 ? 'no road twice' : `${Math.round(o.repeated * 100)}% of the road twice`}`,
+    o.shape
+      ? `${climb(o.route)}, ${o.shape.text
+        ? o.shape.likeness >= 0.87 ? 'easy to read' : o.shape.likeness >= 0.55 ? 'readable' : 'hard to read'
+        : o.shape.likeness >= 0.8 ? 'clear shape' : o.shape.likeness >= 0.72 ? 'recognisable shape' : 'vague shape'}`
+      : `${climb(o.route)}, ${o.repeated < 0.01 ? 'no road twice' : `${Math.round(o.repeated * 100)}% of the road twice`}`,
     o.route === route, () => { choose(o.route); render(); },
   )));
   $('route-name').textContent = name;
@@ -344,19 +378,34 @@ $('avoid-unpaved').addEventListener('change', changed);
 $('distance-form').addEventListener('submit', (event) => {
   event.preventDefault();
   if (!places.start) return say('Choose a start first: search for a place or tap the map.', true);
-  if (!places.finish && $<HTMLInputElement>('finish').value.trim()) return say('Pick the finish from the list, or empty the field for a loop.', true);
+  if (mode === 'distance' && !places.finish && $<HTMLInputElement>('finish').value.trim()) return say('Pick the finish from the list, or empty the field for a loop.', true);
   const max = sport === 'run' ? 100 : 300;
   const wanted = $<HTMLInputElement>('km').valueAsNumber;
   if (!(wanted >= 1 && wanted <= max)) return say(`Choose a distance between 1 and ${max} km.`, true);
+  if (mode === 'shape') {
+    const drawing = design();
+    if (!drawing) return say('Type a text first, with letters or digits.', true);
+    if (wanted < drawing.minKm) return say(`${drawing.named[0].toUpperCase()}${drawing.named.slice(1)} needs at least ${drawing.minKm} km to be recognisable.`, true);
+  }
   changed();
   void search();
 });
+
+/** Raises the distance when it is too short for the shape. */
+function suggestLength() {
+  const input = $<HTMLInputElement>('km');
+  const least = design()?.minKm ?? 0;
+  if (!(input.valueAsNumber >= least)) input.value = String(least);
+}
+$('text').addEventListener('input', changed);
+$('text').addEventListener('change', () => { suggestLength(); render(); });
 $('more').onclick = () => void search();
 
 /** Finds detours, and adds to the ones already on screen. */
 async function search() {
   const { start, finish } = places;
   if (!start || searching) return;
+  if (mode === 'shape') return searchShape(start);
   const target = $<HTMLInputElement>('km').valueAsNumber * 1000;
   const before = options;
   const mine = ++ticket;
@@ -399,6 +448,44 @@ async function search() {
   }
 }
 
+async function searchShape(start: Pt) {
+  const drawing = design();
+  if (!drawing) return;
+  const { label, named } = drawing;
+  const target = $<HTMLInputElement>('km').valueAsNumber * 1000;
+  const before = options;
+  const mine = ++ticket;
+  searching = true;
+  render();
+  say(`Laying ${named} over the streets. This takes about half a minute.`);
+  try {
+    const go = router();
+    const found = await generateShape({
+      design: drawing, start, target, round: searchFrom,
+      onProgress: (done, total) => { if (mine === ticket) say(`Laying ${named} over the streets. ${Math.round((done / total) * 100)}% done.`); },
+    }, (stops, o) => {
+      if (mine !== ticket) throw new Error('cancelled');
+      return go(stops, o);
+    });
+    if (mine !== ticket) return;
+    searchFrom++;
+    if (!found) return say(`There is no room for ${named} here. Try again, or choose another start or distance.`, true);
+    const option: Option = { ...found, repeated: repeatedShare(found.route), shape: { label, text: drawing.strokes, likeness: found.likeness } };
+    options = [...before, option];
+    choose(option.route);
+    fit(option.route.coords);
+    say(found.withinTolerance ? '' : `The streets here make this route ${km(found.route.distance)} instead of ${km(target)}.`);
+  } catch (error) {
+    if (mine === ticket) fail(error);
+  } finally {
+    if (mine === ticket) {
+      searching = false;
+      render();
+      if (current && !before.length) $('result').scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
+  }
+}
+
 // ---------- Drawing ----------
 
 async function redraw(stops: Pt[], remember = true) {
@@ -420,14 +507,14 @@ async function redraw(stops: Pt[], remember = true) {
 map.on('click', (event) => {
   if (document.body.classList.contains('navigating')) return;
   const at: Pt = [event.lngLat.lng, event.lngLat.lat];
-  if (mode === 'distance') {
+  if (finding()) {
     const { x, y } = event.point;
     const hit = options.length ? map.queryRenderedFeatures([[x - 8, y - 8], [x + 8, y + 8]], { layers: ['others'] })[0] : undefined;
     const option = hit && others()[hit.properties.index as number];
     if (option && !armed) { choose(option.route); render(); return; }
     if (armed) setPlace(armed, at);
     else if (!places.start) setPlace('start', at);
-    else if (!places.finish && !current) setPlace('finish', at);
+    else if (mode === 'distance' && !places.finish && !current) setPlace('finish', at);
     return;
   }
   if (mode !== 'draw') return;
@@ -483,7 +570,8 @@ document.querySelectorAll<HTMLElement>('[data-mode]').forEach((b) => (b.onclick 
   changed();
   if (mode === 'draw' && drawn.length > 1) void redraw(drawn, false);
   if (mode === 'saved') renderSaved();
-  if (mode === 'distance') applyDefaultStart();
+  if (mode === 'shape') { suggestLength(); render(); }
+  if (finding()) applyDefaultStart();
 }));
 
 // ---------- My routes ----------

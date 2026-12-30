@@ -23,12 +23,18 @@
     </header>
 
     <div class="tabs" role="group" aria-label="How to plan">
-      <button type="button" data-mode="distance">By distance</button>
-      <button type="button" data-mode="draw">Draw it</button>
+      <button type="button" data-mode="distance">Distance</button>
+      <button type="button" data-mode="shape">Shape</button>
+      <button type="button" data-mode="draw">Draw</button>
       <button type="button" data-mode="saved">Saved</button>
     </div>
 
     <form id="distance-form" autocomplete="off">
+      <div id="shapes" role="group" aria-label="Shape"></div>
+      <div id="text-row" hidden>
+        <label for="text">Text</label>
+        <input id="text" type="text" maxlength="8" placeholder="Up to 8 letters, like RUN" autocapitalize="characters" spellcheck="false">
+      </div>
       <div class="place" data-place="start">
         <label for="start">Start</label>
         <div class="field"><input id="start" type="text" placeholder="Search, or tap the map">
@@ -36,7 +42,7 @@
         <ul class="suggestions" hidden></ul>
         <div class="chips"></div>
       </div>
-      <div class="place" data-place="finish">
+      <div class="place" data-place="finish" id="finish-row">
         <label for="finish">Finish</label>
         <div class="field"><input id="finish" type="text" placeholder="Same as start">
           <button type="button" id="clear-finish" hidden>Make it a loop</button></div>
@@ -48,6 +54,7 @@
         <div class="km"><input id="km" type="number" inputmode="decimal" min="1" step="0.1" required><span>km</span></div>
         <div id="presets"></div>
       </div>
+      <p id="shape-hint"></p>
       <div class="checks">
         <label><input type="checkbox" id="avoid-hills"> Avoid hills</label>
         <label id="unpaved-label"><input type="checkbox" id="avoid-unpaved"> Avoid rough surfaces</label>

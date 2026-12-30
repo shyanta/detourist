@@ -22,7 +22,7 @@ for (const [name, sport, start, finish, km] of cases.filter(([n]) => process.arg
   try {
     const res = await generate({ start, finish, target: km * 1000 }, (stops, o) => {
       calls++;
-      return fetchRoute(stops, sport, { avoidHills: false, avoidUnpaved: false }, o?.noUTurns);
+      return fetchRoute(stops, sport, { avoidHills: false, avoidUnpaved: false }, o);
     });
     const text = res.kind === 'ok'
       ? res.options.map((o) => `${(o.route.distance / 1000).toFixed(1)}km rep ${(o.repeated * 100).toFixed(0)}%${o.withinTolerance ? '' : ' MISS'}`).join(' | ')
