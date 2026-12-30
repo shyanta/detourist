@@ -29,6 +29,7 @@ Add `?simulate` to the address to try navigation from your desk, including going
 
 - **Distance:** loops or start-to-finish, three options within 5% (or 300 m), and three more as often as you like
 - **Shape:** a heart, star, cat, eggplant and more, or a short text, laid over real streets, within about 10% of the distance
+- **On a phone:** the panel opens full screen, and the map comes back when a route is found
 - **Draw:** tap, drag, insert, remove, undo
 - **Navigate:** turn instructions, distance left, off-route alert
 - **Import and export:** GPX in and out, Google Maps links, steps for Strava

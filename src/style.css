@@ -104,8 +104,17 @@ dialog .body { margin: 10px 0 16px; }
 dialog a.go { display: block; padding: 13px 16px; margin: 8px 0; background: var(--sign); border: 2px solid var(--ink); border-radius: 8px; color: inherit; font: 18px var(--din); text-decoration: none; }
 dialog li { margin: 6px 0; }
 
+#expand { display: none; }
 @media (max-width: 760px) {
   #panel { inset: auto 0 0; width: 100%; max-height: 58dvh; border-radius: 16px 16px 0 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+  #panel.full { height: 100dvh; max-height: none; border-radius: 0; }
+  /* The bar stays in reach while the panel scrolls. The line on top is the handle: swipe it, or tap. */
+  #expand { display: block; position: sticky; z-index: 1; top: 0; width: calc(100% + 32px); margin: 0 -16px; padding: 10px 0 0; border: 0; border-radius: 0; background: var(--sign); font-size: 14px; font-weight: 600; touch-action: none; }
+  #expand::before { content: ""; position: absolute; top: 7px; left: calc(50% - 20px); width: 40px; height: 4px; border-radius: 2px; background: var(--ink); }
+  .full #expand { box-sizing: content-box; padding-top: calc(10px + env(safe-area-inset-top)); }
+  .full #expand::before { top: calc(7px + env(safe-area-inset-top)); }
+  #expand + header { padding-top: 2px; }
+  #result, #status { scroll-margin: 60px 0 max(20px, env(safe-area-inset-bottom)); }
   .maplibregl-ctrl-bottom-right, .maplibregl-ctrl-bottom-left { bottom: auto; top: 0; }
   .maplibregl-ctrl-bottom-right { right: 50px; }
 }

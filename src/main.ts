@@ -49,8 +49,11 @@ const router = (): RouteFn => {
 };
 
 function say(text: string, error = false) {
-  $('status').textContent = text;
-  $('status').classList.toggle('error', error);
+  const status = $('status');
+  const appears = text && (error || !status.textContent);
+  status.textContent = text;
+  status.classList.toggle('error', error);
+  if (appears && isFull()) status.scrollIntoView({ block: 'nearest' });
 }
 const climb = (r: Route) => (r.elevation.length ? `${Math.round(ascent(r.elevation))} m climb` : 'climb unknown');
 
@@ -122,6 +125,32 @@ function choose(route: Route, shaped = options.find((o) => o.route === route)?.s
     if (current === mine) $('route-name').textContent = mine.name;
   });
 }
+
+/** On a phone the panel can cover the whole screen, map included. */
+function setFull(full: boolean) {
+  $('panel').classList.toggle('full', full);
+  $('expand').setAttribute('aria-expanded', String(full));
+  $('expand').textContent = full ? 'Show map' : 'Full screen';
+}
+const isFull = () => $('panel').classList.contains('full');
+
+/** Brings the map back and zooms to the route. */
+function reveal(coords: Pt[]) {
+  const wasFull = isFull();
+  setFull(false);
+  fit(coords);
+  if (wasFull) requestAnimationFrame(() => $('result').scrollIntoView({ block: 'start' }));
+}
+
+let swipeFrom: number | null = null;
+let swiped = false;
+$('expand').onpointerdown = (e) => { swipeFrom = e.clientY; swiped = false; $('expand').setPointerCapture(e.pointerId); };
+$('expand').onpointerup = (e) => {
+  const moved = e.clientY - (swipeFrom ?? e.clientY);
+  swiped = Math.abs(moved) > 20;
+  if (swiped) setFull(moved < 0);
+};
+$('expand').onclick = () => { if (!swiped) setFull(!isFull()); swiped = false; };
 
 const fail = (error: unknown) => say(error instanceof Error ? error.message : 'Something went wrong. Try again.', true);
 
@@ -436,7 +465,7 @@ async function search() {
         say(result.options[0].withinTolerance ? '' : `Nothing here is exactly ${km(target)}. This is the closest.`);
       }
     }
-    if (current && result.kind !== 'none') fit(current.route.coords);
+    if (current && result.kind !== 'none') reveal(current.route.coords);
   } catch (error) {
     if (mine === ticket) fail(error);
   } finally {
@@ -473,7 +502,7 @@ async function searchShape(start: Pt) {
     const option: Option = { ...found, repeated: repeatedShare(found.route), shape: { label, text: drawing.strokes, likeness: found.likeness } };
     options = [...before, option];
     choose(option.route);
-    fit(option.route.coords);
+    reveal(option.route.coords);
     say(found.withinTolerance ? '' : `The streets here make this route ${km(found.route.distance)} instead of ${km(target)}.`);
   } catch (error) {
     if (mine === ticket) fail(error);
@@ -540,6 +569,7 @@ $('edit').onclick = () => {
   const { route, name } = current;
   const imported = !route.maneuvers.length;
   mode = 'draw';
+  setFull(false);
   history = [];
   drawn = route.stops;
   options = [];
@@ -566,6 +596,7 @@ document.querySelectorAll<HTMLElement>('[data-sport]').forEach((b) => (b.onclick
 document.querySelectorAll<HTMLElement>('[data-mode]').forEach((b) => (b.onclick = () => {
   if (mode === b.dataset.mode) return;
   mode = b.dataset.mode as Mode;
+  if (mode === 'draw') setFull(false); // Drawing happens on the map.
   armed = null;
   changed();
   if (mode === 'draw' && drawn.length > 1) void redraw(drawn, false);
@@ -580,7 +611,7 @@ function open(saved: Pick<Saved, 'name' | 'route'>) {
   options = [];
   current = { ...saved };
   render();
-  fit(saved.route.coords);
+  reveal(saved.route.coords);
 }
 
 function renderSaved() {
@@ -715,7 +746,7 @@ $('navigate').onclick = () => {
   if (!current) return;
   setActive({ name: current.name, sport, route: current.route });
   say('');
-  startNavigation(current.route, () => { setActive(null); render(); fit(current?.route.coords ?? []); });
+  startNavigation(current.route, () => { setActive(null); render(); reveal(current?.route.coords ?? []); });
 };
 
 $<HTMLInputElement>('km').value = String(PRESETS[sport][1]);
