@@ -31,7 +31,8 @@ let armed: PlaceKey | null = null;
 let drawn: Pt[] = [];
 let history: Pt[][] = [];
 let options: Option[] = [];
-let current: { name: string; route: Route } | null = null;
+/** `id` when it is one of the saved routes. */
+let current: { name: string; route: Route; id?: string } | null = null;
 let markers: Marker[] = [];
 /** Where the generator continues when asked for more. */
 let searchFrom = 0;
@@ -152,7 +153,7 @@ function reveal(coords: Pt[]) {
   offCentre = false;
   fit(coords);
   renderRecenter();
-  if (wasFull) requestAnimationFrame(() => $('result').scrollIntoView({ block: 'start' }));
+  if (wasFull && mode !== 'saved') requestAnimationFrame(() => $('result').scrollIntoView({ block: 'start' }));
 }
 
 let swipeFrom: number | null = null;
@@ -195,7 +196,9 @@ function render() {
     return b;
   }));
   $('draw-tools').hidden = mode !== 'draw';
-  $('saved').hidden = mode !== 'saved';
+  // A route opened under Saved takes the place of the list.
+  $('saved').hidden = mode !== 'saved' || !!current;
+  $('back').hidden = mode !== 'saved' || !current;
   $('unpaved-label').hidden = sport !== 'bike';
   $('clear-finish').hidden = !places.finish;
   $<HTMLButtonElement>('undo').disabled = !history.length;
@@ -284,6 +287,9 @@ function renderResult() {
     $('profile').replaceChildren(path);
   }
   $('edit').hidden = mode === 'draw';
+  const isSaved = mode === 'saved' && !!current.id;
+  $('save').hidden = isSaved;
+  $('rename').hidden = $('delete').hidden = !isSaved;
 }
 
 /** Forget results that no longer match the form. */
@@ -608,7 +614,10 @@ document.querySelectorAll<HTMLElement>('[data-sport]').forEach((b) => (b.onclick
   else changed();
 }));
 document.querySelectorAll<HTMLElement>('[data-mode]').forEach((b) => (b.onclick = () => {
-  if (mode === b.dataset.mode) return;
+  if (mode === b.dataset.mode) {
+    if (mode === 'saved' && current) backToList();
+    return;
+  }
   mode = b.dataset.mode as Mode;
   if (mode === 'draw') setFull(false); // Drawing happens on the map.
   armed = null;
@@ -621,12 +630,42 @@ document.querySelectorAll<HTMLElement>('[data-mode]').forEach((b) => (b.onclick 
 
 // ---------- My routes ----------
 
-function open(saved: Pick<Saved, 'name' | 'route'>) {
+/** Where the list was, to return to the same spot. */
+let listAt = { scroll: 0, full: false };
+
+function open(saved: Pick<Saved, 'name' | 'route'> & { id?: string }) {
+  if (!$('saved').hidden) listAt = { scroll: $('panel').scrollTop, full: isFull() };
   options = [];
-  current = { ...saved };
+  current = { name: saved.name, route: saved.route, id: saved.id };
   render();
   reveal(saved.route.coords);
+  $('panel').scrollTop = 0;
+  $('back').focus({ preventScroll: true });
 }
+
+function backToList() {
+  changed();
+  renderSaved();
+  setFull(listAt.full);
+  $('panel').scrollTop = listAt.scroll;
+}
+$('back').onclick = backToList;
+
+async function rename(id: string, old: string) {
+  const name = await askName('Rename route', old);
+  if (!name) return;
+  storeRoutes(loadRoutes().map((r) => (r.id === id ? { ...r, name } : r)));
+  if (current?.id === id) { current.name = name; renderResult(); }
+  renderSaved();
+}
+
+function remove(id: string, name: string) {
+  if (!confirm(`Delete "${name}"?`)) return;
+  storeRoutes(loadRoutes().filter((r) => r.id !== id));
+  if (current) backToList(); else renderSaved();
+}
+$('rename').onclick = () => { if (current?.id) void rename(current.id, current.name); };
+$('delete').onclick = () => { if (current?.id) remove(current.id, current.name); };
 
 function renderSaved() {
   const all = loadRoutes();
@@ -641,26 +680,13 @@ function renderSaved() {
     const actions = document.createElement('div');
     actions.className = 'actions';
     actions.append(
-      button('Rename', async () => {
-        const name = await askName('Rename route', saved.name);
-        if (!name) return;
-        storeRoutes(loadRoutes().map((r) => (r.id === saved.id ? { ...r, name } : r)));
-        if (current?.route === saved.route) { current.name = name; renderResult(); }
-        renderSaved();
-      }, `Rename ${saved.name}`),
-      button('Delete', () => {
-        if (!confirm(`Delete "${saved.name}"?`)) return;
-        storeRoutes(loadRoutes().filter((r) => r.id !== saved.id));
-        changed();
-        renderSaved();
-      }, `Delete ${saved.name}`),
+      button('Rename', () => void rename(saved.id, saved.name), `Rename ${saved.name}`),
+      button('Delete', () => remove(saved.id, saved.name), `Delete ${saved.name}`),
     );
     li.append(card(saved.route, saved.name, `${saved.sport === 'run' ? 'Run' : 'Bike'}, ${km(saved.route.distance)}, ${climb(saved.route)}, ${date}`, false, () => {
       sport = saved.sport;
       say('');
       open(saved);
-      document.querySelectorAll('#saved-list .card').forEach((c) => c.setAttribute('aria-pressed', String(li.contains(c))));
-      $('result').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }), actions);
     return li;
   });
@@ -695,6 +721,7 @@ $('save').onclick = async () => {
   if (!storeRoutes([saved, ...loadRoutes()])) return say('This browser has no room to save the route. Download the GPX file instead.', true);
   keepData();
   mine.name = name;
+  if (mode === 'saved') mine.id = saved.id;
   render();
   if (mode === 'saved') renderSaved();
   say('Saved. You can find it under Saved.');
