@@ -100,6 +100,11 @@ select { font: inherit; min-height: 44px; flex: 1; border: 1px solid #85888d; bo
 #nav-stop { background: var(--ink); color: #fff; min-width: 84px; }
 .navigating #panel { display: none; }
 
+footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 14px; color: var(--quiet); }
+footer p { margin: 0; }
+footer span { display: block; }
+footer button { flex: none; color: var(--ink); }
+
 dialog { border: 3px solid var(--ink); border-radius: 14px; padding: 20px; width: min(460px, calc(100vw - 32px)); max-height: 85dvh; }
 dialog::backdrop { background: #0007; }
 dialog .body { margin: 10px 0 16px; }

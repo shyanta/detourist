@@ -13,6 +13,7 @@ import { fit, map, pin, show } from './map.ts';
 import { startNavigation } from './nav.ts';
 import { addressOf, remember, searchPlaces, type Place } from './places.ts';
 import { getActive, keepData, loadAddresses, loadRoutes, setActive, storeAddresses, storeRoutes, type Address, type Saved } from './store.ts';
+import { RELEASE, newerVersion, refresh } from './version.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const km = (m: number, digits = 1) => `${(m / 1000).toFixed(digits)} km`;
@@ -894,6 +895,30 @@ $('navigate').onclick = () => {
   say('');
   startNavigation(current.route, () => { setActive(null); render(); reveal(current?.route.coords ?? []); });
 };
+
+// ---------- App version ----------
+
+$('version').textContent = `Version ${RELEASE.version}`;
+async function checkVersion() {
+  if (!RELEASE.built) return; // Not published, so there is nothing to compare with.
+  try {
+    const newer = await newerVersion();
+    $('version-state').textContent = newer ? `Version ${newer} is ready.` : 'This is the newest version.';
+    $('refresh').classList.toggle('primary', !!newer);
+    $('refresh').textContent = newer ? 'Update' : 'Refresh';
+  } catch { $('version-state').textContent = 'Could not check for a newer version.'; }
+}
+$('refresh').onclick = async () => {
+  if (current && !current.id && !confirm('The route on the map is not saved and will be gone. Refresh anyway?')) return;
+  const button = $<HTMLButtonElement>('refresh');
+  button.disabled = true;
+  $('version-state').textContent = 'Refreshing...';
+  // Only reload when the site answers, because the app does not open without a connection.
+  try { await refresh(); } catch { $('version-state').textContent = 'No connection. Try again later.'; button.disabled = false; }
+};
+// An app on a home screen can stay open for days, so also check when it comes back.
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void checkVersion(); });
+void checkVersion();
 
 $<HTMLInputElement>('km').value = String(PRESETS[sport][1]);
 for (const a of loadAddresses()) remember(a.at, a.name);

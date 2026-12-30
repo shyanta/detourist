@@ -25,6 +25,8 @@ Add `?simulate` to the address to try navigation from your desk, including going
 | `pnpm try:generator` | Real routes in four places (`--all` for eight) |
 | `pnpm build` | Type check and production build in `dist`, which is published from the `gh-pages` branch |
 
+Before publishing, raise `version` in `package.json` ([semver](https://semver.org)): the last number for a fix, the middle one for something new. The app shows it at the bottom of the panel, and offers an update when the site has a newer build.
+
 ## What it does
 
 - **Distance:** loops or start-to-finish, three options within 5% (or 300 m), and three more as often as you like
